@@ -84,8 +84,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         buildConfigField "boolean", "STANDALONE_BUNDLE", project.hasProperty("standalone").toString()
-        versionCode 1
-        versionName "0.1.0"
+        versionCode providers.gradleProperty('releaseVersionCode').getOrElse('1').toInteger()
+        versionName providers.gradleProperty('releaseVersionName').getOrElse('0.1.0')
     }
     buildTypes {
         release {

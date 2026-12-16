@@ -12,6 +12,9 @@ apps/mobile/android/app/build/
 apps/mobile/android/app/*.keystore
 apps/mobile/android/app/*.jks
 
+# Internal documents stay local in the shared repository
+/docs/
+
 # Local tools and temporary exports
 .trae/
 .trae-html-share-packages/
