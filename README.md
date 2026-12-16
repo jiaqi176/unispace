@@ -1,6 +1,5 @@
 <div align="center">
-  <img src=".github/readme-logo.svg" alt="UniSpace 标志" width="120" height="120">
-  <h1>UniSpace</h1>
+  <h1><img src=".github/readme-logo.svg" alt="" width="40" height="40" align="absmiddle">&nbsp; UniSpace</h1>
   <p><strong>数据留在自己家的家庭私有云盘</strong></p>
   <p align="center">
     <img src="https://img.shields.io/badge/platform-Windows-4A5C72" alt="Windows">
