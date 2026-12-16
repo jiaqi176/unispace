@@ -8,6 +8,5 @@
 
 ## Git 仓库与发版规则
 
-- Gitea（`origin`）是开发主线，日常只推 Gitea。两端迁到同一套干净历史后，仅在获准发版时将 Gitea 验收通过的提交快进推送到 GitHub（`github`）；迁移前禁止直接推送旧 Gitea 历史。
-- `/docs/` 加入 Git 忽略规则并停止跟踪，保留本地文件；公开 README 不引用其中的内容。推送前确认不含内部文档或密钥。
-- 同步代码后，再推对应平台的新标签：Windows 用 `vX.Y.Z`（与 Tauri 版本一致），Android 用 `android-vX.Y.Z`。普通推送不发版；标签触发签名构建和 Release 草稿，验包、试装并获授权后发布。Android 不设为 Latest，已发布标签不复用、不移动。
+- 日常只推 Gitea（`origin`）；获准发版时，将验收通过的提交快进同步到 GitHub（`github`）。不推旧历史、内部文档或密钥；`/docs/` 仅留本地，公开 README 不引用。
+- 普通推送不发版。同步后推新标签：Windows 用 `vX.Y.Z`（与 Tauri 版本一致），Android 用 `android-vX.Y.Z`。标签触发签名构建和 Release 草稿；验包试装后经授权发布。Android 不设为 Latest，已发布标签不复用、不移动。
