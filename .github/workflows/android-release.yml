@@ -62,17 +62,31 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           : "${ANDROID_KEYSTORE_BASE64:?Configure Android release signing secrets}"
           : "${ANDROID_KEYSTORE_PASSWORD:?Configure Android release signing secrets}"
           : "${ANDROID_KEY_ALIAS:?Configure Android release signing secrets}"
           : "${ANDROID_KEY_PASSWORD:?Configure Android release signing secrets}"
+          : "${ANDROID_HOME:?ANDROID_HOME is not set}"
           umask 077
           keystore=$(mktemp "$RUNNER_TEMP/unispace-keystore.XXXXXX")
           aligned=$(mktemp "$RUNNER_TEMP/unispace-aligned.XXXXXX")
           trap 'rm -f "$keystore" "$aligned"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/zipalign" -f -P 16 4 apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk "$aligned"
+          tools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -type d -name '36.0.0*' | sort -V | tail -n1)
+          if [[ -z "$tools" || ! -x "$tools/zipalign" || ! -x "$tools/apksigner" ]]; then
+            echo "Android build-tools 36.0.0 not found under $ANDROID_HOME/build-tools" >&2
+            ls -la "$ANDROID_HOME/build-tools" >&2 || true
+            exit 1
+          fi
+          unsigned=$(find apps/mobile/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n1)
+          if [[ -z "$unsigned" ]]; then
+            echo "No release APK found under apps/mobile/android/app/build/outputs/apk" >&2
+            find apps/mobile/android/app/build/outputs -type f >&2 || true
+            exit 1
+          fi
+          echo "Signing $unsigned with build-tools $(basename "$tools")"
+          "$tools/zipalign" -f -P 16 4 "$unsigned" "$aligned"
           apk="UniSpace-Android-$VERSION_NAME.apk"
           "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
