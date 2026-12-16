@@ -1,0 +1,21 @@
+# Dependencies and generated build output
+apps/desktop/node_modules/
+apps/desktop/src-tauri/target/
+apps/mobile/node_modules/
+apps/mobile/android/.gradle/
+apps/mobile/android/.cxx/
+apps/mobile/android/app/.cxx/
+apps/mobile/ios/Pods/
+apps/mobile/ios/build/
+apps/mobile/android/build/
+apps/mobile/android/app/build/
+apps/mobile/android/app/*.keystore
+apps/mobile/android/app/*.jks
+
+# Local tools and temporary exports
+.trae/
+.trae-html-share-packages/
+.screenshots/
+
+# Generated release artifacts are kept locally, not versioned
+dist/releases/
