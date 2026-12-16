@@ -21,4 +21,14 @@ apps/mobile/android/app/*.jks
 .screenshots/
 
 # Generated release artifacts are kept locally, not versioned
-dist/releases/
+dist/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*~
+*.swp
+*.bak
+*.tmp
+*.log
