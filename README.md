@@ -1,4 +1,5 @@
 <div align="center">
+  <img src=".github/readme-logo.svg" alt="UniSpace 标志" width="120" height="120">
   <h1>UniSpace</h1>
   <p><strong>数据留在自己家的家庭私有云盘</strong></p>
   <p align="center">
