@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1738" height="1632" viewBox="0 0 1738 1632">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="#ffffff"/>
+  <svg x="0" y="32" width="1024" height="960" viewBox="0 0 1738 1632" preserveAspectRatio="xMidYMid meet">
   <g transform="translate(0,1632) scale(0.1,-0.1)" fill="#1a1f26" stroke="none">
     <path d="M3812 14834 c-107 -28 -190 -100 -249 -215 -25 -48 -28 -64 -27 -144
 0 -83 4 -101 52 -230 29 -77 57 -149 62 -160 8 -18 29 -74 90 -240 22 -60 85
@@ -53,4 +55,5 @@ l-28 -18 -67 66 c-38 37 -223 207 -413 379 -190 172 -410 372 -490 444 -247
 -91 -456 -51 -670 96 -183 126 -422 404 -562 654 -84 149 -189 388 -240 547
 -34 105 -103 378 -106 420 -3 31 0 35 27 41 71 16 389 9 528 -11z"/>
   </g>
+  </svg>
 </svg>
