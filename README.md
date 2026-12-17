@@ -86,8 +86,6 @@ unispace/
 │       ├── Backup.tsx        # 相册备份
 │       ├── Transfers.tsx     # 传输中心
 │       └── Theme.tsx         # 视觉系统
-├── tools/
-│   └── prototype/            # 浏览器交互原型
 └── AGENTS.md                 # AI 开发代理指南
 ```
 

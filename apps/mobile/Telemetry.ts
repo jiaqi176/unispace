@@ -4,14 +4,13 @@ import {
   createAppStateListener,
   createLogBrewReactNativeClient,
   createReactNativeFetchTransport,
-  installLogBrewAndroidNativeDiagnostics,
 } from '@logbrew/react-native';
 import {installLogBrewReactNativeGlobalErrorHandler} from '@logbrew/react-native/global-errors';
 import type {LogBrewClient} from '@logbrew/sdk';
 
 type LocalConfig = {clientKey?: string};
 
-const RELEASE = 'unispace-mobile@0.1.6';
+const RELEASE = 'unispace-mobile@0.1.7';
 
 let client: LogBrewClient | null = null;
 let stopAppState: (() => void) | undefined;
@@ -19,7 +18,6 @@ let stopGlobalErrors: (() => void) | undefined;
 
 function loadClientKey(): string {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const local = require('./logbrew.local.js') as LocalConfig;
     return (local.clientKey || '').trim();
   } catch {
@@ -49,15 +47,10 @@ export function initTelemetry(): LogBrewClient | null {
   });
 
   stopAppState = createAppStateListener(client, AppState, {flushOnBackground: true});
-  stopGlobalErrors = installLogBrewReactNativeGlobalErrorHandler({client}).uninstall;
-
-  if (Platform.OS === 'android') {
-    try {
-      installLogBrewAndroidNativeDiagnostics({client});
-    } catch {
-      // Native module may be missing until a full rebuild.
-    }
-  }
+  const globalErrors = installLogBrewReactNativeGlobalErrorHandler({client});
+  stopGlobalErrors = () => {
+    globalErrors.remove();
+  };
 
   client.log(`evt_mobile_boot_${Date.now()}`, new Date().toISOString(), {
     level: 'info',
@@ -70,7 +63,9 @@ export function initTelemetry(): LogBrewClient | null {
 
 export function reportError(
   error: unknown,
-  options: {screen?: string; metadata?: Record<string, string | number | boolean | null>} = {},
+  options: {
+    screen?: string; metadata?: Record<string, string | number | boolean | null>
+  } = {},
 ) {
   if (!client) return;
   try {

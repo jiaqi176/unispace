@@ -19,16 +19,16 @@ apps/mobile/logbrew.local.js
 apps/desktop/src-tauri/logbrew.key
 apps/desktop/ui/logbrew.local.js
 
-# Local tools and temporary exports
+# Local indexes / IDE scratch / temporary exports
+temp/
+.codegraph/
 .trae/
 .trae-html-share-packages/
 .screenshots/
+.sync-notes*.md
 
-# Generated release artifacts are kept locally, not versioned
+# Generated release artifacts (do not keep under the repo)
 dist/
-tools/release-test/*.exe
-tools/release-test/*.apk
-tools/release-test/*.msi
 
 # OS / editor junk
 .DS_Store

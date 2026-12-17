@@ -1039,7 +1039,9 @@ pub(crate) fn existing(root: &Path, relative: &str) -> Result<PathBuf, FileError
             return Err(invalid());
         }
     }
-    if !target.canonicalize()?.starts_with(root) {
+    // Compare canonical spellings, including for the legacy .Unispace directory.
+    let canonical_root = root.canonicalize()?;
+    if !target.canonicalize()?.starts_with(&canonical_root) {
         return Err(invalid());
     }
     Ok(target)
@@ -1333,6 +1335,30 @@ pub fn purge_expired_trash(settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaces_open_a_fresh_host_and_its_trash() {
+        let base = std::env::temp_dir().join(format!("unispace-fresh-host-{}", Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let root = base.canonicalize().unwrap();
+        let settings = crate::store::save(
+            &root.join("app-data"),
+            &root,
+            crate::store::SetupInput {
+                root: root.clone(),
+                username: "owner".into(),
+                password: "test-password".into(),
+                shared: None,
+                autostart: false,
+            },
+        )
+        .unwrap();
+        let spaces = Spaces::open(&settings, Uuid::new_v4().to_string(), true).unwrap();
+        assert!(spaces.mount("personal", false).unwrap().root.is_dir());
+        assert!(spaces.trash_root().unwrap().is_dir());
+        drop(spaces);
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn opening_spaces_waits_for_a_concurrent_writer() {

@@ -19,3 +19,12 @@ buildscript {
 }
 
 apply plugin: "com.facebook.react.rootproject"
+
+// LogBrew builds a native library. Use the NDK already pinned for the app and CI.
+project(":logbrew_react-native") {
+    plugins.withId("com.android.library") {
+        androidComponents.finalizeDsl { library ->
+            library.ndkVersion = rootProject.ext.ndkVersion
+        }
+    }
+}

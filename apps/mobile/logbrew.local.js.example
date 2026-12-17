@@ -1,2 +1,2 @@
-/** Copy to logbrew.local.js via: powershell -File tools/sync-logbrew-config.ps1 */
+/** Copy to logbrew.local.js and set clientKey from secrets/logbrew/unispace-mobile.browser */
 module.exports = { clientKey: '' };
