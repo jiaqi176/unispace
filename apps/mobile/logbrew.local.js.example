@@ -1,0 +1,2 @@
+/** Copy to logbrew.local.js via: powershell -File tools/sync-logbrew-config.ps1 */
+module.exports = { clientKey: '' };

@@ -11,6 +11,7 @@ mod recovery;
 mod service;
 mod spaces;
 mod store;
+mod telemetry;
 mod transfer;
 
 use serde::Serialize;
@@ -239,6 +240,7 @@ fn write_log(log_dir: &Path, crash: bool, text: &str) {
             }
         }
     }
+    telemetry::emit(crash, text);
 }
 
 #[tauri::command]
@@ -613,6 +615,7 @@ fn main() {
             };
             let setup_needed = settings.is_none();
             let log_dir = data.join("logs");
+            telemetry::init(&data.join("logbrew-queue"));
             let previous_panic = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 write_log(
@@ -802,8 +805,13 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("无法启动 UniSpace");
+        .build(tauri::generate_context!())
+        .expect("无法启动 UniSpace")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                telemetry::shutdown();
+            }
+        });
 }
 
 #[tauri::command]

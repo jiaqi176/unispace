@@ -69,6 +69,23 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
+      - name: Inject LogBrew keys for release telemetry
+        shell: pwsh
+        working-directory: apps/desktop
+        env:
+          LOGBREW_WINDOWS_SERVER_KEY: ${{ secrets.LOGBREW_WINDOWS_SERVER_KEY }}
+          LOGBREW_WINDOWS_BROWSER_KEY: ${{ secrets.LOGBREW_WINDOWS_BROWSER_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:LOGBREW_WINDOWS_SERVER_KEY) -or [string]::IsNullOrWhiteSpace($env:LOGBREW_WINDOWS_BROWSER_KEY)) {
+            throw 'Configure LOGBREW_WINDOWS_SERVER_KEY and LOGBREW_WINDOWS_BROWSER_KEY before releasing.'
+          }
+          $version = (Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json).version
+          $serverKey = $env:LOGBREW_WINDOWS_SERVER_KEY.Trim()
+          $browserKey = $env:LOGBREW_WINDOWS_BROWSER_KEY.Trim().Replace("'", "\'")
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'src-tauri\logbrew.key'), $serverKey)
+          $ui = "window.__UNISPACE_LOGBREW__ = {`n  clientKey: '$browserKey',`n  service: 'unispace-windows',`n  release: 'unispace-windows@$version'`n};`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'ui\logbrew.local.js'), $ui)
+
       - name: Build signed NSIS installer and draft release
         uses: tauri-apps/tauri-action@v0
         env:

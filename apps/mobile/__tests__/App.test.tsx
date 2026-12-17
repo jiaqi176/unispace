@@ -11,6 +11,13 @@ jest.mock('react-native-safe-area-context', () =>
   jest.requireActual('react-native-safe-area-context/jest/mock').default,
 );
 
+jest.mock('../Telemetry', () => ({
+  initTelemetry: jest.fn(() => null),
+  reportError: jest.fn(),
+  reportLog: jest.fn(),
+  stopTelemetry: jest.fn(),
+}));
+
 jest.mock('react-native/Libraries/BatchedBridge/NativeModules', () => ({
   __esModule: true,
   default: {

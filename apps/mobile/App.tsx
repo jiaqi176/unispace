@@ -5,6 +5,7 @@ import Files from './Files';
 import type {FilesIntent} from './Files';
 import Transfers, {pickUploads, queueTransfer} from './Transfers';
 import {UpdateBanner, useAppUpdate} from './Update';
+import {reportError} from './Telemetry';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, AppState, Modal, NativeModules, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
@@ -156,6 +157,7 @@ function Home() {
       if (error instanceof RequestError && ['TOKEN_REVOKED','UNAUTHORIZED'].includes(error.code)) {
         await requirePairing(target);
       } else {
+        reportError(error, {screen: 'connect', metadata: {code: error instanceof RequestError ? error.code : 'CONNECT'}});
         setOnline(false); setMessage(say(error));
       }
       return false;
@@ -210,7 +212,10 @@ function Home() {
       if (!info.serverId || !info.name) throw new Error('电脑未准备好。');
       if (!(await confirmCertificate(info,{id:info.serverId,name:info.name,host,port:parsed.port}))) { setMessage('未确认电脑证书指纹。'); return; }
       await choose({id:info.serverId,name:info.name,host,port:parsed.port});
-    } catch(error) {setMessage(error instanceof RequestError ? error.message : error instanceof Error && error.message.startsWith('请输入') ? error.message : say(error));}
+    } catch(error) {
+      reportError(error, {screen: 'manual-connect'});
+      setMessage(error instanceof RequestError ? error.message : error instanceof Error && error.message.startsWith('请输入') ? error.message : say(error));
+    }
     finally {setBusy(false);}
   };
   const pair = async (withCode:boolean) => {
@@ -243,7 +248,12 @@ function Home() {
       const trusted={computer:target,token:result.token,username:result.username};
       await lan.remember(JSON.stringify(trusted));
       remembered.current=trusted; setSession(trusted); setOnline(true); setSelected(null); setCode(''); setTab('home'); setBackupOpen(false); setMessage('');
-    } catch(error) {if (operation===activePair.current) setMessage(say(error));}
+    } catch(error) {
+      if (operation===activePair.current) {
+        reportError(error, {screen: 'pair', metadata: {withCode}});
+        setMessage(say(error));
+      }
+    }
     finally {if(operation===activePair.current){setBusy(false);setRemaining(null);}}
   };
   const reconnectTrusted = async () => {
