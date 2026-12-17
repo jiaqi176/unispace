@@ -58,7 +58,7 @@ function EmptyArt() {
   </View>;
 }
 
-export default function Home({api, hostName, online, backup, reconnect, openFiles, openCategory, openFile, openBackup}: {
+export default function Home({api, hostName, online, backup, reconnect, openFiles, openCategory, openFile, openBackup, updateBanner}: {
   api: <T,>(path: string, body?: object) => Promise<T>;
   hostName: string;
   online: boolean;
@@ -68,6 +68,7 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
   openCategory: (kind: CategoryKind) => void;
   openFile: (file: HomeFileTarget) => void;
   openBackup: () => void;
+  updateBanner?: React.ReactNode;
 }) {
   const [mode, setMode] = useState<'viewed' | 'saved'>('viewed');
   const [viewed, setViewed] = useState<RecentFile[]>([]);
@@ -172,6 +173,7 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
         <Text style={styles.copy}>{`可用空间不足 10%，仅剩 ${sizeLabel(diskLow.free)}。请清理电脑磁盘或联系管理员调整数据目录。`}</Text>
       </View>
     </View>}
+    {updateBanner}
 
     <View style={styles.section}>
       <View style={styles.sectionHead}>

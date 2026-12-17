@@ -4,6 +4,7 @@ import type {CategoryKind, HomeFileTarget} from './Home';
 import Files from './Files';
 import type {FilesIntent} from './Files';
 import Transfers, {pickUploads, queueTransfer} from './Transfers';
+import {UpdateBanner, useAppUpdate} from './Update';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, AppState, Modal, NativeModules, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
@@ -94,6 +95,7 @@ function Home() {
   const activePair = useRef(0);
   const remembered = useRef<Session|null>(null);
   const reconnectInFlight = useRef(false);
+  const appUpdate = useAppUpdate();
 
   const requirePairing = useCallback((target:Host) => {
     remembered.current = null;
@@ -367,13 +369,21 @@ function Home() {
     };
     const openBackup = () => setBackupOpen(true);
     const tabs = [['home', '首页'], ['files', '文件'], ['transfers', '传输'], ['mine', '我的']] as const;
+    const updateBanner = appUpdate.available ? <UpdateBanner
+      update={appUpdate.available}
+      busy={appUpdate.busy}
+      progress={appUpdate.progress}
+      onUpdate={()=>{appUpdate.install().catch(()=>undefined);}}
+      onDismiss={()=>{appUpdate.dismiss().catch(()=>undefined);}}
+    /> : null;
     return <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.ambient}/>
       <Ambient/>
       <View style={styles.workspaceBody}>
         {backupOpen ? <Backup api={filesApi} model={backup} online={online} deviceName={deviceName} back={()=>setBackupOpen(false)}/> : <>
           {tab === 'home' ? <HomeScreen api={filesApi} hostName={session.computer.name} online={online} backup={backup}
-            reconnect={reconnectTrusted} openFiles={()=>openTab('files')} openCategory={openCategory} openFile={openFile} openBackup={openBackup}/> : null}
+            reconnect={reconnectTrusted} openFiles={()=>openTab('files')} openCategory={openCategory} openFile={openFile} openBackup={openBackup}
+            updateBanner={updateBanner}/> : null}
           {tab === 'files' && online ? <Files api={filesApi} hostName={session.computer.name} intent={filesIntent}
             upload={(mountId,path,images)=>pickUploads(session,mountId,path,images)}
             download={(mountId,path,name,size)=>queueTransfer(session,{direction:'download',mountId,path,name,size})}
@@ -405,6 +415,7 @@ function Home() {
                 <Chevron/>
               </Pressable>
             </View>
+            {updateBanner}
             <View style={styles.panel}>
               <View style={styles.row}>
                 <View style={styles.rowMain}><Text style={styles.rowLabel}>关于 UniSpace</Text><Text style={styles.copy}>{`手机端 v${appVersion || '0.1.0'}${serverVersion ? ` · 电脑端 v${serverVersion}` : ''}`}</Text></View>
@@ -472,6 +483,13 @@ function Home() {
           </View>
         </View>
       </View>
+      {appUpdate.available ? <UpdateBanner
+        update={appUpdate.available}
+        busy={appUpdate.busy}
+        progress={appUpdate.progress}
+        onUpdate={()=>{appUpdate.install().catch(()=>undefined);}}
+        onDismiss={()=>{appUpdate.dismiss().catch(()=>undefined);}}
+      /> : null}
       {message!=='' && <Notice tone="warn"><NoticeText tone="warn">{message}</NoticeText></Notice>}
       {selected ? <View style={styles.group}>
         {remaining!==null && <Notice><NoticeText>请在 Windows 上允许连接。剩余 {remaining} 秒。</NoticeText></Notice>}

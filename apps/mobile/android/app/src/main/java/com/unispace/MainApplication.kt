@@ -21,6 +21,7 @@ class MainApplication : Application(), ReactApplication {
               add(LanPackage())
               add(TransferPackage())
               add(BackupPackage())
+              add(UpdatePackage())
             }
 
         override fun getJSMainModuleName(): String = "index"

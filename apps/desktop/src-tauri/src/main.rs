@@ -468,6 +468,35 @@ fn tray_icon(color: [u8; 3]) -> tauri::image::Image<'static> {
     tauri::image::Image::new_owned(rgba, 32, 32)
 }
 
+fn prepare_runtime_for_update(app: &AppHandle) -> Result<(), String> {
+    let host = app.state::<Host>();
+    let (settings, smb_on) = {
+        let runtime = host.runtime.lock().unwrap();
+        let settings = runtime.settings.clone();
+        let smb_on = settings
+            .as_ref()
+            .is_some_and(|settings| protocol::config(settings).smb_enabled);
+        (settings, smb_on)
+    };
+    if let (true, Some(settings)) = (smb_on, settings) {
+        protocol::set_smb_enabled(&settings, false).map_err(|err| {
+            format!("安装更新前需要关闭 SMB 共享，但关闭失败：{err}")
+        })?;
+    }
+    {
+        let mut runtime = host.runtime.lock().unwrap();
+        if runtime.service.is_some() || !runtime.paused {
+            runtime.stop();
+            runtime.paused = true;
+            write_log(&host.data.join("logs"), false, "更新安装前自动暂停服务");
+        }
+    }
+    if let Some(tray) = app.tray_by_id("host") {
+        let _ = tray.set_tooltip(Some("UniSpace · 服务已暂停".to_string()));
+    }
+    Ok(())
+}
+
 fn start_update_check(app: AppHandle, manual: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -478,48 +507,49 @@ fn start_update_check(app: AppHandle, manual: bool) {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        let result = async {
+        let result: Result<String, String> = async {
             let configured = app.config().plugins.0.get("updater")
                 .and_then(|config| config["pubkey"].as_str())
                 .is_some_and(|key| !key.trim().is_empty());
             if !configured {
-                return Err("此安装包未配置自动更新。请从 GitHub Releases 下载正式安装包。");
+                return Err("此安装包未配置自动更新。请从 GitHub Releases 下载正式安装包。".into());
             }
             let updater = app.updater_builder().timeout(Duration::from_secs(15)).build()
-                .map_err(|_| "无法初始化更新，请从 GitHub Releases 手动下载。")?;
+                .map_err(|_| "无法初始化更新，请从 GitHub Releases 手动下载。".to_string())?;
             let Some(mut update) = updater.check().await.map_err(|_| {
-                "无法检查更新。请确认能访问 GitHub，或前往 GitHub Releases 手动下载。"
+                "无法检查更新。请确认能访问 GitHub，或前往 GitHub Releases 手动下载。".to_string()
             })? else {
-                return Ok("当前已是最新版本。");
+                return Ok("当前已是最新版本。".into());
             };
             let notes: String = update.body.as_deref().unwrap_or("暂无更新说明。")
                 .chars().take(800).collect();
             let confirm_app = app.clone();
-            let message = format!("发现新版本 {}。安装时应用将退出并重新启动。\n\n{}\n\n请先完成文件传输和备份，再暂停主机服务。", update.version, notes);
+            let message = format!(
+                "发现新版本 {}。安装时会自动暂停主机服务，应用将退出并重新启动。\n\n{}\n\n请先完成正在进行的文件传输和备份。",
+                update.version, notes
+            );
             let confirmed = tauri::async_runtime::spawn_blocking(move || {
                 confirm_app.dialog().message(message).title("UniSpace 更新")
                     .buttons(MessageDialogButtons::OkCancelCustom("下载并安装".into(), "稍后".into()))
                     .blocking_show()
             }).await.unwrap_or(false);
             if !confirmed {
-                return Ok("");
+                return Ok(String::new());
             }
             update.timeout = Some(Duration::from_secs(300));
             let bytes = update.download(|_, _| {}, || {}).await
-                .map_err(|_| "更新下载或签名校验失败，未安装任何内容。请稍后重试。")?;
-            let host = app.state::<Host>();
-            let runtime = host.runtime.lock().unwrap();
-            if runtime.service.is_some() || runtime.settings.as_ref()
-                .is_some_and(|settings| !runtime.paused || protocol::config(settings).smb_enabled) {
-                return Err("为避免中断共享或传输，请先暂停主机服务，并在已启用时关闭 SMB 共享，再重新检查更新。");
-            }
-            update.install(bytes).map_err(|_| "无法启动更新安装程序，请前往 GitHub Releases 手动下载。")?;
-            Ok("")
+                .map_err(|_| "更新下载或签名校验失败，未安装任何内容。请稍后重试。".to_string())?;
+            prepare_runtime_for_update(&app)?;
+            update.install(bytes)
+                .map_err(|_| "无法启动更新安装程序，请前往 GitHub Releases 手动下载。".to_string())?;
+            Ok(String::new())
         }.await;
         let message = match result {
             Ok(message) if manual && !message.is_empty() => Some(message),
             Err(message) if manual => Some(message),
-            Err(message) if message.starts_with("为避免") || message.starts_with("更新下载") || message.starts_with("无法启动") => Some(message),
+            Err(message) if message.starts_with("安装更新前")
+                || message.starts_with("更新下载")
+                || message.starts_with("无法启动") => Some(message),
             _ => None,
         };
         if let Some(message) = message {

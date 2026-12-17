@@ -103,3 +103,25 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --json isDraft,assets \
             --jq '.isDraft and any(.assets[]; .name == "'"$apk"'" and .state == "uploaded" and .size > 0)' | grep -qx true
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+      - name: Publish Android update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          apk="UniSpace-Android-$VERSION_NAME.apk"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${apk}"
+          jq -n \
+            --arg version "$VERSION_NAME" \
+            --argjson versionCode "$VERSION_CODE" \
+            --arg url "$url" \
+            '{version:$version, versionCode:$versionCode, url:$url}' > android-latest.json
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest android-latest.json --clobber
+          else
+            gh release create android-latest android-latest.json \
+              --latest=false \
+              --title "Android updater manifest" \
+              --notes "Fixed tag used by UniSpace Android in-app update checks. Points at the newest android-vX.Y.Z APK."
+          fi

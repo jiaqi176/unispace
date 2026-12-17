@@ -12,9 +12,6 @@ apps/mobile/android/app/build/
 apps/mobile/android/app/*.keystore
 apps/mobile/android/app/*.jks
 
-# Internal documents stay local in the shared repository
-/docs/
-
 # Local tools and temporary exports
 .trae/
 .trae-html-share-packages/
@@ -22,6 +19,9 @@ apps/mobile/android/app/*.jks
 
 # Generated release artifacts are kept locally, not versioned
 dist/
+tools/release-test/*.exe
+tools/release-test/*.apk
+tools/release-test/*.msi
 
 # OS / editor junk
 .DS_Store
