@@ -1,6 +1,6 @@
 'use strict';
 
-const fileState = { mountId: 'personal', path: '', sort: 'mtime', grid: false, trash: false, page: 1 };
+const fileState = { mountId: 'personal', path: '', sort: 'mtime', grid: false, trash: false, page: 1, query: '', scrollTop: 0 };
 const fileCall = (action, input = {}) => invoke('file_action', { action, input });
 let fileRead = 0;
 let fileSearchTimer;
@@ -36,9 +36,14 @@ function filePanel() {
 }
 
 function refreshFilePanel() {
-  fileState.trash = false;
   app.querySelector('#file-sort').value = fileState.sort;
-  renderFiles();
+  app.querySelector('#file-search').value = fileState.query;
+  const scrollTop = fileState.scrollTop;
+  renderFiles().then(() => { if (app.querySelector('#file-entries')) app.scrollTop = scrollTop; });
+}
+
+function leaveFilePanel() {
+  if (activePage === 'files') fileState.scrollTop = app.scrollTop;
 }
 
 async function renderFiles() {
@@ -58,6 +63,9 @@ async function renderFiles() {
   gridButton.title = grid ? '列表视图' : '网格视图';
   gridButton.setAttribute('aria-pressed', String(grid));
   app.querySelector('#file-permission').textContent = '';
+  target.setAttribute('aria-busy', 'true');
+  target.className = 'file-table';
+  target.innerHTML = `<p class="empty" role="status">${trash ? '正在读取回收站…' : '正在读取文件…'}</p>`;
   try {
     if (trash) {
       const entries = await fileCall('trash');
@@ -126,8 +134,10 @@ async function renderFiles() {
   } catch (error) {
     if (live()) {
       target.className = 'file-table';
-      target.innerHTML = `<p class="empty">${escape(String(error))}</p>`;
+      target.innerHTML = `<div class="file-empty"><strong>无法读取${trash ? '回收站' : '文件'}</strong><p role="alert">${escape(String(error))}</p><button type="button" class="btn" data-file="retry">重试</button></div>`;
     }
+  } finally {
+    if (live()) target.setAttribute('aria-busy', 'false');
   }
 }
 
@@ -143,6 +153,46 @@ function fileDialog(title, trigger) {
   return { dialog, body };
 }
 
+async function previewFile(path, trigger) {
+  const mountId = fileState.mountId;
+  const name = path.split('/').at(-1);
+  const {dialog, body} = fileDialog(name, trigger);
+  const loading = document.createElement('p');
+  loading.className = 'muted';
+  loading.setAttribute('role', 'status');
+  loading.textContent = '正在读取预览…';
+  body.append(loading);
+  dialog.showModal();
+  try {
+    const preview = await fileCall('preview', {mountId,path});
+    if (!dialog.open || !body.contains(loading)) return;
+    if ((preview.kind === 'image' && preview.content) || (preview.kind === 'video' && preview.poster)) {
+      const image = document.createElement('img');
+      image.alt = name;
+      image.addEventListener('error', () => { if (body.contains(image)) body.textContent = '无法显示预览。'; });
+      image.src = preview.kind === 'image' ? preview.content : preview.poster;
+      body.replaceChildren(image);
+      if (preview.kind === 'video') {
+        const caption = document.createElement('p');
+        caption.className = 'muted preview-caption';
+        caption.textContent = '视频封面';
+        body.append(caption);
+      }
+    } else if (preview.kind === 'text') {
+      const text = document.createElement('pre');
+      text.textContent = preview.content;
+      body.replaceChildren(text);
+    } else {
+      body.textContent = preview.kind === 'video' ? '无法生成视频封面。' :
+        preview.kind === 'large' ? '文件超过预览大小限制。' : '此文件格式暂不支持预览。';
+    }
+  } catch (error) {
+    if (!dialog.open || !body.contains(loading)) return;
+    loading.setAttribute('role', 'alert');
+    loading.textContent = error instanceof Error ? error.message : String(error);
+  }
+}
+
 function editFile(path, trigger) {
   const {dialog, body} = fileDialog(path ? '文件操作' : '新建文件夹', trigger);
   const field = document.createElement('input');
@@ -154,6 +204,8 @@ function editFile(path, trigger) {
   const error = document.createElement('p');
   error.className = 'form-error';
   error.setAttribute('role', 'alert');
+  error.id = 'file-form-error';
+  field.setAttribute('aria-describedby', 'file-form-error');
   const save = document.createElement('button');
   save.className = 'btn primary';
   save.textContent = path ? '重命名' : '新建文件夹';
@@ -205,8 +257,10 @@ function editFile(path, trigger) {
 
 app.addEventListener('input', event => {
   if (event.target.id !== 'file-search') return;
+  fileState.query = event.target.value;
   fileState.page = 1;
   ++fileRead;
+  app.querySelectorAll('#file-entries button').forEach(button => { button.disabled = true; });
   clearTimeout(fileSearchTimer);
   fileSearchTimer = setTimeout(renderFiles, 250);
 });
@@ -215,6 +269,7 @@ app.addEventListener('change', event => {
     fileState.mountId = event.target.value;
     fileState.path = '';
     app.querySelector('#file-search').value = '';
+    fileState.query = '';
   } else if (event.target.id === 'file-sort') fileState.sort = event.target.value;
   else return;
   fileState.page = 1;
@@ -235,10 +290,12 @@ app.addEventListener('click', async event => {
         button.lastChild.textContent = '刷新';
       }
       return;
-    } else if (file === 'folder') {
+    } else if (file === 'retry') { await renderFiles(); return; }
+    else if (file === 'folder') {
       fileState.path = path;
       fileState.page = 1;
       app.querySelector('#file-search').value = '';
+      fileState.query = '';
     } else if (file === 'grid') fileState.grid = !fileState.grid;
     else if (file === 'trash') fileState.trash = !fileState.trash;
     else if (file === 'next' || file === 'prev') fileState.page += file === 'next' ? 1 : -1;
@@ -247,15 +304,7 @@ app.addEventListener('click', async event => {
       await fileCall('restore',{id});
     } else if (file === 'mkdir' || file === 'menu') { editFile(path, button); return; }
     else if (file === 'preview') {
-      button.disabled = true;
-      const preview = await fileCall('preview', {mountId:fileState.mountId,path});
-      if (!button.isConnected) return;
-      const {dialog,body} = fileDialog(path.split('/').at(-1), button);
-      const content = document.createElement(preview.kind === 'image' ? 'img' : 'pre');
-      if (preview.kind === 'image') { content.src = preview.content; content.alt = '图片预览'; }
-      else content.textContent = preview.kind === 'text' ? preview.content : '此文件格式或大小暂不支持预览。';
-      body.append(content);
-      dialog.showModal();
+      await previewFile(path, button);
       return;
     }
     await renderFiles();

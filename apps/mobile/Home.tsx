@@ -101,6 +101,7 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
       setError('');
     } catch (reason) {
       if (requestId.current !== id) return;
+      setViewed([]); setSaved([]); setDiskLow(null);
       const message = reason instanceof Error ? reason.message : '';
       setError(/[\u4e00-\u9fa5]/.test(message) ? message : '暂时无法读取最近记录，请检查连接后重试。');
     } finally {
@@ -130,14 +131,17 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
     tagLabel = backup.local.status === 'scanning' ? '检查中' : '备份中'; tagTone = 'default'; tagDot = true;
     const phase = backup.local.status === 'scanning' ? '正在检查相册' : backup.local.message || '正在备份';
     summary = total > 0 ? `${phase} · 已备份 ${totals.done}/${total}` : phase;
-  } else if (own.length === 0) {
-    summary = '尚未设置相册备份，点击开始配置';
   } else if (backup.local.status === 'error') {
     tagLabel = '需处理'; tagTone = 'warn'; tagDot = true;
     summary = backup.local.message || '上次备份中断，点击查看';
-  } else {
+  } else if (own.length === 0) {
+    summary = '尚未设置相册备份，点击开始配置';
+  } else if (own.some(item => item.config.enabled)) {
     tagLabel = '已开启'; tagTone = 'default'; tagDot = true;
     summary = `已备份 ${totals.done} 项 · 待备份 ${totals.pending} 项${totals.failed ? ` · 待重试 ${totals.failed}` : ''}`;
+  } else {
+    tagLabel = '已暂停'; tagTone = 'neutral';
+    summary = '备份任务已关闭自动备份，点击管理';
   }
 
   const current = mode === 'viewed' ? viewed : saved;

@@ -60,6 +60,8 @@ fn fingerprint(value: &str) -> bool {
 struct Config {
     target: String,
     album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    albums: Option<Vec<String>>,
     include_videos: bool,
     wifi_only: bool,
     charging_only: bool,
@@ -82,6 +84,11 @@ impl Config {
                 .album
                 .as_ref()
                 .is_some_and(|a| a.is_empty() || a.len() > 256)
+            || self.albums.as_ref().is_some_and(|albums| {
+                albums.is_empty()
+                    || albums.len() > 1024
+                    || albums.iter().any(|id| id.is_empty() || id.len() > 256)
+            })
         {
             return Err(invalid());
         }
@@ -123,7 +130,7 @@ impl Backup {
     }
     fn list(&self) -> Reply {
         Ok(Json(
-            json!({"items": tasks(&self.store.db, Some(&self.owner))?, "deviceId": self.device}),
+            json!({"items": tasks(&self.store.db, Some(&self.owner))?, "deviceId": self.device, "supportsMultiAlbum": true}),
         ))
     }
     fn config(&self, id: &str) -> Result<Config, ApiError> {
@@ -140,8 +147,14 @@ impl Backup {
             .ok_or_else(missing)?;
         serde_json::from_str(&text).map_err(storage)
     }
-    fn save(&self, id: &str, config: Config) -> Reply {
+    fn save(&self, id: &str, mut config: Config) -> Reply {
         config.validate()?;
+        if let Some(albums) = &mut config.albums {
+            let mut seen = std::collections::HashSet::new();
+            albums.retain(|album| seen.insert(album.clone()));
+            // Older Android clients read only the first selected album.
+            config.album = albums.first().cloned();
+        }
         let id = if id == "new" {
             Uuid::new_v4().to_string()
         } else {
@@ -480,7 +493,19 @@ mod tests {
         let owner = Uuid::new_v4().to_string();
         let backup = Backup::for_device(settings.clone(), owner.clone(), false, "one".into(), "Phone".into()).unwrap();
         let other = Backup::for_device(settings.clone(), owner, false, "two".into(), "Other phone".into()).unwrap();
-        let task = backup.save("new", Config { target: "Photos/Phone".into(), album: None, include_videos: false, wifi_only: true, charging_only: false, new_only: true, layout: Layout::Day, enabled: true }).unwrap().0["id"].as_str().unwrap().to_owned();
+        let task = backup.save("new", Config { target: "Photos/Phone".into(), album: None, albums: None, include_videos: false, wifi_only: true, charging_only: false, new_only: true, layout: Layout::Day, enabled: true }).unwrap().0["id"].as_str().unwrap().to_owned();
+        let mut scoped = backup.config(&task).unwrap();
+        scoped.album = Some("external_primary:11".into());
+        assert_eq!(backup.save(&task, scoped).unwrap().0["id"], task);
+        let mut scoped = backup.config(&task).unwrap();
+        assert_eq!(scoped.album.as_deref(), Some("external_primary:11"));
+        assert!(scoped.albums.is_none());
+        scoped.albums = Some(vec!["external_primary:22".into(), "external_primary:11".into(), "external_primary:22".into()]);
+        assert_eq!(backup.save(&task, scoped).unwrap().0["id"], task);
+        let scoped = backup.list().unwrap().0;
+        assert_eq!(scoped["supportsMultiAlbum"], true);
+        assert_eq!(scoped["items"][0]["config"]["album"], "external_primary:22");
+        assert_eq!(scoped["items"][0]["config"]["albums"], json!(["external_primary:22", "external_primary:11"]));
         let check = || Check { task_id: task.clone(), hashes: vec!["a".repeat(64)] };
         let asset = |c: &str| Asset { task_id: task.clone(), hash: c.repeat(64), name: "IMG_20261215.jpg".into(), size: 10, date: "2026-12-15".into() };
         assert!(other.check(check()).is_err());

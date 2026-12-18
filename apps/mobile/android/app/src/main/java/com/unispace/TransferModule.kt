@@ -37,6 +37,36 @@ class TransferService : Service() {
     companion object {
         private const val CHANNEL = "file_transfer"
         private const val NOTIFICATION = 2052
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+        private var workRemaining: () -> Boolean = { false }
+        private var startPending = false
+        private var running: TransferService? = null
+
+        fun sync(context: android.content.Context, hasWork: () -> Boolean) {
+            main.post {
+                workRemaining = hasWork
+                if (hasWork()) {
+                    if (!startPending && running == null) {
+                        startPending = true
+                        try {
+                            context.startForegroundService(Intent(context, TransferService::class.java))
+                        } catch (error: Exception) {
+                            startPending = false
+                            android.util.Log.w("TransferService", "Unable to keep transfers active in background", error)
+                        }
+                    }
+                } else {
+                    // A pending start must enter the foreground before it can be stopped.
+                    running?.finish()
+                }
+            }
+        }
+    }
+
+    private fun finish() {
+        if (running === this) running = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -49,11 +79,17 @@ class TransferService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open).build()
         startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        startPending = false
+        running = this
+        if (!workRemaining()) finish()
         return START_NOT_STICKY
     }
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(startId)
+        finish()
+    }
+    override fun onDestroy() {
+        if (running === this) running = null
+        super.onDestroy()
     }
 }
 
@@ -188,12 +224,7 @@ class TransferModule(private val context: ReactApplicationContext) : ReactContex
         }
         error("Retry exhausted")
     }
-    private fun syncKeepAlive() {
-        runCatching {
-            if (active.isNotEmpty()) context.startForegroundService(Intent(context, TransferService::class.java))
-            else context.stopService(Intent(context, TransferService::class.java))
-        }
-    }
+    private fun syncKeepAlive() = TransferService.sync(context) { active.isNotEmpty() }
     private fun launch(task:JSONObject,endpoint:String,token:String,resume:Boolean=false) {
         val id=task.getString("id")
         if(!active.add(id)) return

@@ -263,6 +263,7 @@ function servicesPanel(services, data) {
   const httpsDavUrl = services?.httpsDavUrl && data.status === 'running' ? services.httpsDavUrl : '';
   const fingerprint = services?.httpsFingerprint || '';
   const copyButton = (value, label = '复制地址') => value ? btnHtml(label, 'copy-service', '', 'copy', ` data-value="${escape(value)}"`) : '';
+  const serviceHead = (title, name, enabled, action, available = active) => `<div class="card-head service-head"><h2>${title}</h2><div class="service-controls">${tagHtml(enabled ? '已开启' : '已关闭', enabled ? '' : 'neutral', true)}${(available || enabled) ? btnHtml((enabled ? '关闭 ' : '开启 ') + name, action, enabled ? 'danger' : 'primary') : ''}</div></div>`;
   const guide = `<section class="panel list-panel"><div class="card-head"><h2>连接指引</h2></div>
     <div class="row">${tile('film')}<div class="row-main"><strong>电视 / 盒子（Kodi）</strong><small>添加文件源 → WebDAV → 输入上方 WebDAV 地址，账号密码使用家庭成员的用户名和密码。</small></div></div>
     <div class="row">${tile('play')}<div class="row-main"><strong>VLC / Infuse / nPlayer</strong><small>新建 WebDAV 或网络连接，填入地址与账号密码即可浏览共享空间和授权文件夹。</small></div></div>
@@ -271,23 +272,20 @@ function servicesPanel(services, data) {
   </section>`;
   return `<div class="page">${pageHead('对外服务', '让电视、电脑和第三方播放器通过 WebDAV / SMB 读取共享空间。')}
     <div class="settings-grid">
-      <section class="panel list-panel"><div class="card-head"><h2>WebDAV</h2>${tagHtml(dav ? '已开启' : '已关闭', dav ? '' : 'neutral', true)}</div>
+      <section class="panel list-panel">${serviceHead('WebDAV', 'WebDAV', dav, 'toggle-dav')}
         <div class="row">${tile('globe')}<div class="row-main"><strong>服务地址</strong><small>${davUrl ? escape(davUrl) : (dav ? '等待服务就绪' : '关闭后不监听 8788 端口')}</small></div>${copyButton(davUrl)}</div>
         <p class="muted">支持 Kodi、VLC、Infuse、nPlayer、访达与资源管理器，使用家庭成员账号密码鉴权。</p>
-        ${active ? `<div class="toolbar">${btnHtml(dav ? '关闭 WebDAV' : '开启 WebDAV', 'toggle-dav', dav ? 'quiet' : 'primary')}</div>` : ''}
       </section>
-      <section class="panel list-panel"><div class="card-head"><h2>系统 SMB</h2>${tagHtml(smb ? '已开启' : '已关闭', smb ? '' : 'neutral', true)}</div>
+      <section class="panel list-panel">${serviceHead('系统 SMB', 'SMB', smb, 'toggle-smb', active && services?.smbSupported)}
         <div class="row">${tile('server')}<div class="row-main"><strong>共享路径</strong><small>${smbUrl ? escape(smbUrl) : '关闭或在系统不支持时隐藏'}</small></div>${copyButton(smbUrl)}</div>
         ${smb && services?.smbMessage ? `<p class="notice">${escape(services.smbMessage)}</p>` : ''}
         <p class="muted">${services?.smbSupported ? '复用 Windows 系统 SMB 共享，映射共享空间目录，需管理员权限。' : '当前系统不支持自动配置 SMB，可改用 WebDAV。'}</p>
-        ${active && services?.smbSupported ? `<div class="toolbar">${btnHtml(smb ? '关闭 SMB' : '开启 SMB', 'toggle-smb', smb ? 'quiet' : 'primary')}</div>` : ''}
       </section>
-      <section class="panel list-panel"><div class="card-head"><h2>HTTPS 加密</h2>${tagHtml(https ? '已开启' : '已关闭', https ? '' : 'neutral', true)}</div>
+      <section class="panel list-panel">${serviceHead('HTTPS 加密', 'HTTPS', https, 'toggle-https')}
         <div class="row">${tile('lock')}<div class="row-main"><strong>HTTPS 服务地址</strong><small>${httpsUrl ? escape(httpsUrl) : (https ? '等待服务就绪' : '开启后使用自签证书提供 HTTPS API 与 WebDAV')}</small></div>${copyButton(httpsUrl)}</div>
         ${https && httpsDavUrl ? `<div class="row">${tile('globe')}<div class="row-main"><strong>HTTPS WebDAV</strong><small>${escape(httpsDavUrl)}</small></div>${copyButton(httpsDavUrl)}</div>` : ''}
         ${fingerprint ? `<div class="row">${tile('shield')}<div class="row-main"><strong>证书指纹（SHA-256）</strong><small class="fingerprint">${escape(fingerprint)}</small></div>${copyButton(fingerprint, '复制指纹')}</div>` : ''}
         <p class="muted">手机首次连接时核对并确认此指纹后固定信任；HTTP 端口保持兼容可用。</p>
-        ${active ? `<div class="toolbar">${btnHtml(https ? '关闭 HTTPS' : '开启 HTTPS', 'toggle-https', https ? 'quiet' : 'primary')}</div>` : ''}
       </section>
     </div>
     ${guide}
@@ -601,9 +599,27 @@ async function refresh() {
 }
 
 function errorAt(form,message) {
-  const node = form.querySelector('.form-error');
+  let node = form.querySelector('.form-error');
+  if (!node) {
+    node = document.createElement('p');
+    node.className = 'form-error';
+    node.setAttribute('role', 'alert');
+    form.querySelector('.actions')?.before(node);
+  }
   node.hidden = false;
   node.textContent = message;
+}
+
+function setFormBusy(form, busy) {
+  form.setAttribute('aria-busy', String(busy));
+  form.querySelectorAll('input, button').forEach(control => { control.disabled = busy; });
+  const submit = form.querySelector('[type="submit"]');
+  if (busy) {
+    submit.dataset.label = submit.textContent;
+    submit.textContent = '正在保存…';
+    const error = form.querySelector('.form-error');
+    if (error) error.hidden = true;
+  } else if (submit.dataset.label) submit.textContent = submit.dataset.label;
 }
 
 app.addEventListener('change',async event => {
@@ -630,6 +646,7 @@ app.addEventListener('change',async event => {
 navigation.addEventListener('click', event => {
   const button = event.target.closest('[data-page]');
   if (!button || activePage === button.dataset.page) return;
+  leaveFilePanel();
   activePage = button.dataset.page;
   render();
 });
@@ -637,6 +654,7 @@ app.addEventListener('click',async event => {
   const pageLink = event.target.closest('[data-page-link]');
   if (pageLink) {
     event.preventDefault();
+    leaveFilePanel();
     activePage = pageLink.dataset.pageLink;
     render();
     navigation.querySelector('[data-page="' + CSS.escape(activePage) + '"]')?.focus({preventScroll:true});
@@ -758,6 +776,7 @@ app.addEventListener('submit',async event => {
   if (form.id === 'member-form') {
     const values = new FormData(form);
     loading = true;
+    setFormBusy(form, true);
     try {
       await invoke('create_member',{username:String(values.get('username')).trim(),name:String(values.get('name')).trim(),password:String(values.get('password'))});
       editingMember = false;
@@ -766,18 +785,19 @@ app.addEventListener('submit',async event => {
       showFeedback('已添加家庭成员');
     } catch (error) {
       errorAt(form,String(error));
-    } finally { loading = false; }
+    } finally { loading = false; setFormBusy(form, false); }
     return;
   }
   if (form.id === 'space-form') {
     const values = new FormData(form);
     loading = true;
+    setFormBusy(form, true);
     try {
       await invoke('add_space',{name:String(values.get('name')).trim(),path:String(values.get('path')).trim(),readOnly:values.has('readOnly')});
       spaces = await invoke('list_spaces');
       editingSpaces = false; render(); showFeedback('已添加共享目录');
     } catch (error) { showFeedback(String(error)); }
-    finally { loading = false; }
+    finally { loading = false; setFormBusy(form, false); }
     return;
   }
   if (form.id !== 'setup') return;

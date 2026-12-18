@@ -391,8 +391,11 @@ function Home() {
   if (session && !selected) {
     const openTab = (next: Tab) => {
       setBackupOpen(false);
-      if (next === 'files') setFilesIntent({type: 'browse', token: Date.now()});
       setTab(next);
+    };
+    const openAllFiles = () => {
+      setFilesIntent({type: 'browse', token: Date.now()});
+      openTab('files');
     };
     const openCategory = (kind: CategoryKind) => {
       setBackupOpen(false);
@@ -417,14 +420,17 @@ function Home() {
       <StatusBar barStyle="dark-content" backgroundColor={colors.ambient}/>
       <Ambient/>
       <View style={styles.workspaceBody}>
-        {backupOpen ? <Backup api={filesApi} model={backup} online={online} deviceName={deviceName} back={()=>setBackupOpen(false)}/> : <>
-          {tab === 'home' ? <HomeScreen api={filesApi} hostName={session.computer.name} online={online} backup={backup}
-            reconnect={reconnectTrusted} openFiles={()=>openTab('files')} openCategory={openCategory} openFile={openFile} openBackup={openBackup}
-            updateBanner={updateBanner}/> : null}
-          {tab === 'files' && online ? <Files api={filesApi} hostName={session.computer.name} intent={filesIntent}
+        {backupOpen && <Backup api={filesApi} model={backup} online={online} deviceName={deviceName} back={()=>setBackupOpen(false)}/>}
+        <View style={[styles.workspaceBody, (backupOpen || tab !== 'files' || !online) && styles.hidden]}>
+          <Files key={session.token} api={filesApi} hostName={session.computer.name} intent={filesIntent} active={!backupOpen && tab === 'files' && online}
             upload={(mountId,path,images)=>pickUploads(session,mountId,path,images)}
             download={(mountId,path,name,size)=>queueTransfer(session,{direction:'download',mountId,path,name,size})}
-            showTransfers={()=>openTab('transfers')}/> : null}
+            showTransfers={()=>openTab('transfers')}/>
+        </View>
+        {!backupOpen && <>
+          {tab === 'home' ? <HomeScreen api={filesApi} hostName={session.computer.name} online={online} backup={backup}
+            reconnect={reconnectTrusted} openFiles={openAllFiles} openCategory={openCategory} openFile={openFile} openBackup={openBackup}
+            updateBanner={updateBanner}/> : null}
           {tab === 'files' && !online ? <View style={styles.offlineScreen}>
             <View style={styles.phoneHead}><View><Text style={styles.phoneTitle}>文件</Text><Text style={styles.phoneSub}>{session.computer.name} · 离线</Text></View></View>
             <View style={styles.emptyCard}><Mark glyph="▣"/><Text style={styles.heroTitle}>电脑暂时离线</Text><Text style={styles.copy}>重新连接后即可继续浏览家庭空间。</Text><Action label="重新连接" onPress={reconnectTrusted}/></View>
@@ -571,6 +577,7 @@ const styles=StyleSheet.create({
   phoneHead:{flexDirection:'row',alignItems:'flex-start',justifyContent:'space-between',gap:12,paddingTop:4,marginBottom:2},
   phoneTitle:{fontSize:28,fontWeight:'600',color:colors.ink,letterSpacing:-.6},
   phoneSub:{marginTop:4,color:colors.ink2,fontSize:12.5},
+  hidden:{display:'none'},
   offlineScreen:{flex:1,paddingHorizontal:18,paddingTop:18},
   emptyCard:{marginTop:28,alignItems:'center',gap:12,padding:24,borderRadius:22,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
   heroPanel:{gap:10,padding:16,borderRadius:22,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},

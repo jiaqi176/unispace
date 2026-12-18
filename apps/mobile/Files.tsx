@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Alert, AppState, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Alert, AppState, BackHandler, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Chevron, Notice, NoticeText, Tile, cardShadow, colors} from './Theme';
 import {categoryLabel} from './Home';
 import type {CategoryKind} from './Home';
@@ -15,6 +15,8 @@ type Api = <T>(path:string, body?:object)=>Promise<T>;
 const join = (parent:string, name:string) => parent ? `${parent}/${name}` : name;
 const keyOf = (item:Entry) => item.relativePath ?? item.id;
 type Preview = {kind:string; content?:string; poster?:string|null; exif?:{takenAt?:number|null;latitude?:number|null;longitude?:number|null}};
+type PreviewTarget = {item:Entry; mountId:string; path:string};
+type PreviewSheet = PreviewTarget & ({status:'loading'} | {status:'ready'; result:Preview} | {status:'error'; message:string});
 
 function EntryArt({api, mountId, item, path, grid}:{api:Api; mountId:string; item:Entry; path:string; grid:boolean}) {
   const [uri, setUri] = useState('');
@@ -38,14 +40,17 @@ const captionFor = (item:Entry) => {
   return parent ? `${parent} · ${meta}` : meta;
 };
 
-function Button({label, onPress, disabled=false, primary=false, quiet=false}:{label:string; onPress:()=>void; disabled?:boolean; primary?:boolean; quiet?:boolean}) {
-  return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled}
-    onPress={onPress} style={({pressed})=>[styles.button, primary&&styles.primaryButton, quiet&&styles.quietButton, (pressed || disabled) && styles.muted]}>
-    <Text style={[styles.action, primary&&styles.primaryAction, quiet&&styles.quietAction]}>{label}</Text>
+function Button({label, accessibilityLabel, onPress, disabled=false, primary=false, quiet=false, danger=false}:{
+  label:string; accessibilityLabel?:string; onPress:()=>void; disabled?:boolean; primary?:boolean; quiet?:boolean; danger?:boolean;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{disabled}} disabled={disabled}
+    onPress={onPress} style={({pressed})=>[styles.button, primary&&styles.primaryButton, quiet&&styles.quietButton, danger&&styles.dangerButton, (pressed || disabled) && styles.muted]}>
+    <Text style={[styles.action, primary&&styles.primaryAction, quiet&&styles.quietAction, danger&&styles.dangerAction]}>{label}</Text>
   </Pressable>;
 }
 
-export default function Files({api,upload,download,showTransfers,hostName,intent}:{
+export default function Files({api,upload,download,showTransfers,hostName,intent,active=true}:{
+  active?:boolean;
   api:Api;
   hostName:string;
   intent?:FilesIntent;
@@ -69,15 +74,16 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
   const [revision,refresh] = useState(0);
   const [busy,setBusy] = useState(false);
   const [loading,setLoading] = useState(false);
+  const [listError,setListError] = useState('');
   const [refreshing,setRefreshing] = useState(false);
   const [message,setMessage] = useState('');
   const [edit,setEdit] = useState<{name:string; originalPath?:string}|null>(null);
+  const [details,setDetails] = useState<{item:Entry; mountId:string; path:string}|null>(null);
   const [picker,setPicker] = useState<'spaces'|'upload'|null>(null);
   const [trash,setTrash] = useState<Trash[]|null>(null);
   const [undo,setUndo] = useState<string[]>([]);
   const [sort,setSort] = useState('mtime');
-  const [preview,setPreview] = useState<{item:Entry; result:Preview}|null>(null);
-  const [previewing,setPreviewing] = useState<string|null>(null);
+  const [preview,setPreview] = useState<PreviewSheet|null>(null);
   const [category,setCategory] = useState<CategoryKind|null>(null);
   const [grid,setGrid] = useState(false);
   const [selecting,setSelecting] = useState(false);
@@ -88,7 +94,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
   useEffect(()=>{
     if (!intent || lastIntent.current === intent.token) return;
     lastIntent.current = intent.token;
-    setSearch(''); setEdit(null); setMessage(''); setTruncated(false); setItems([]); setTotal(0); setPage(1); setSelected([]); setSelecting(false); setPreview(null);
+    setSearch(''); setEdit(null); setDetails(null); setPicker(null); setTrash(null); setMessage(''); setTruncated(false); setItems([]); setTotal(0); setPage(1); setSelected([]); setSelecting(false); refresh(value=>value+1); cancelPreview();
     if (intent.type === 'browse') {
       setCategory(null); setPath('');
     } else if (intent.type === 'category') {
@@ -104,6 +110,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
   },[intent]);
 
   useEffect(()=>{
+    if (!active) return;
     let current = true;
     api<Mount[]>('/mounts').then(result=>{
       if (!current) return;
@@ -123,17 +130,23 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
       setLoadedRevision(mountRevision);
     }).finally(()=>{if (current) setRefreshing(false);});
     return ()=>{current=false;};
-  },[api,mountId,mountRevision,loadedRevision]);
+  },[api,mountId,mountRevision,loadedRevision,active]);
 
   useEffect(()=>{
     const subscription = AppState.addEventListener('change',state=>{
-      if (state==='active') refreshMounts(number=>number+1);
+      if (active && state==='active') refreshMounts(number=>number+1);
     });
     return ()=>subscription.remove();
-  },[]);
+  },[active]);
 
   useEffect(()=>{
-    if (!activeMountId || trash !== null) { setLoading(false); return; }
+    if (active) return;
+    previewSeq.current += 1;
+    setPreview(null);
+  },[active]);
+
+  useEffect(()=>{
+    if (!active || !activeMountId || trash !== null) { setLoading(false); return; }
     let current = true;
     const needle = search.trim();
     const id = encodeURIComponent(activeMountId);
@@ -143,20 +156,40 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
         ? `/fs/recent?mountId=${id}&kind=${category}&limit=200`
         : `/fs/list?mountId=${id}&path=${encodeURIComponent(path)}&page=${page}&sort=${sort}&order=${sort==='name'?'asc':'desc'}`;
     setLoading(true);
+    setListError('');
     const timer = setTimeout(()=>{
       api<{items:Entry[];total?:number;truncated?:boolean}>(url).then(result=>{
         if (!current) return;
-        setItems(previous=>page===1 || needle ? result.items : [...previous,...result.items]);
+        setItems(previous=>page===1 || needle ? result.items : Array.from(new Map([...previous,...result.items].map(item=>[keyOf(item),item])).values()));
+        setListError('');
         setTotal(result.total ?? result.items.length);
         setTruncated(Boolean(result.truncated));
       }).catch(error=>{
         if (!current) return;
-        setMessage(error.message);
+        setListError(error instanceof Error ? error.message : '无法读取文件列表，请检查连接后重试。');
         if (error.code==='FORBIDDEN') refreshMounts(number=>number+1);
       }).finally(()=>{if(current){setLoading(false);setRefreshing(false);}});
     },needle ? 300 : 0);
     return ()=>{current=false; clearTimeout(timer);};
-  },[api,activeMountId,category,path,page,revision,search,sort,trash]);
+  },[api,active,activeMountId,category,path,page,revision,search,sort,trash]);
+  useEffect(()=>{
+    if (!active) return;
+    if (!activeMountId || loadedRevision!==mountRevision || mountError) return;
+    const back = () => {
+      if (preview !== null) { cancelPreview(); return true; }
+      if (details !== null) { setDetails(null); return true; }
+      if (picker !== null) { setPicker(null); return true; }
+      if (edit !== null) { setEdit(null); return true; }
+      if (selecting) { setSelecting(false); setSelected([]); return true; }
+      if (search.trim()) { setSearch(''); setItems([]); setTotal(0); setPage(1); setMessage(''); return true; }
+      if (trash !== null) { setTrash(null); return true; }
+      if (category !== null) { setCategory(null); setItems([]); setTotal(0); setPage(1); setMessage(''); return true; }
+      if (path) { const parts=path.split('/'); navigate(parts.slice(0,-1).join('/')); return true; }
+      return false;
+    };
+    const subscription=BackHandler.addEventListener('hardwareBackPress',back);
+    return ()=>subscription.remove();
+  },[active,activeMountId,category,details,edit,loadedRevision,mountError,mountRevision,path,picker,preview,search,selecting,trash]);
   useEffect(()=>{
     if (!undo.length || busy) return;
     const timer = setTimeout(()=>setUndo([]),5000);
@@ -165,6 +198,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
 
   function navigate(next:string) {
     setPath(next); setSearch(''); setTruncated(false); setItems([]); setTotal(0); setPage(1); setEdit(null); setMessage(''); setSelected([]); setSelecting(false);
+    setDetails(null);
   }
 
   function reload() { setPage(1); refresh(number=>number+1); }
@@ -172,20 +206,20 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
 
   function openPreview(entry:Entry, targetMountId:string, entryPath:string) {
     const seq = ++previewSeq.current;
-    setPreviewing(entry.name); setMessage('');
+    const target = {item:entry, mountId:targetMountId, path:entryPath};
+    setPreview({...target,status:'loading'}); setMessage('');
     api<Preview>(`/fs/preview?mountId=${encodeURIComponent(targetMountId)}&path=${encodeURIComponent(entryPath)}`).then(result=>{
       if (previewSeq.current !== seq) return;
-      setPreviewing(null); setPreview({item:entry,result});
+      setPreview({...target,status:'ready',result});
     }).catch(error=>{
       if (previewSeq.current !== seq) return;
-      setPreviewing(null);
-      setMessage(error instanceof Error ? error.message : '无法加载预览，请重试。');
+      setPreview({...target,status:'error',message:error instanceof Error ? error.message : '无法加载预览，请重试。'});
     });
   }
 
   function cancelPreview() {
     previewSeq.current += 1;
-    setPreviewing(null);
+    setPreview(null);
   }
 
   async function act(operation:()=>Promise<void>) {
@@ -230,20 +264,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     setEdit(null); reload();
   });
 
-  function details(item:Entry) {
-    if (mount?.perm !== 'rw') {
-      Alert.alert(item.name,`${item.kind === 'dir' ? '文件夹' : `${item.size.toLocaleString()} 字节`} · 只读`);
-      return;
-    }
-    Alert.alert(item.name,item.kind==='dir' ? '文件夹' : `${item.size.toLocaleString()} 字节`,[
-      {text:'取消',style:'cancel'},
-      {text:'重命名',onPress:()=>setEdit({name:item.name,originalPath:item.relativePath ?? join(path,item.name)})},
-      {text:'移到回收站',style:'destructive',onPress:()=>act(async ()=>{
-        const result = await api<{ids:string[]}>('/fs/delete',{mountId:mount.id,paths:[item.relativePath ?? join(path,item.name)]});
-        setUndo(result.ids); reload(); setMessage('已移到回收站');
-      })},
-    ]);
-  }
+  const canEditDetails = mount?.perm === 'rw' && mount.id === details?.mountId;
 
   const trail = mount ? [mount.name, ...(path ? path.split('/') : [])] : [];
   const header = <View style={styles.group}>
@@ -255,6 +276,10 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
       {trash===null && <Button label="回收站" quiet onPress={()=>act(async()=>setTrash(await api<Trash[]>('/trash/list')))}/>}
     </View>
     {message !== '' && <Notice><NoticeText>{message}</NoticeText></Notice>}
+    {trash === null && listError !== '' && <Notice tone="warn">
+      <NoticeText tone="warn">{listError}</NoticeText>
+      <Button label="重试读取文件" quiet onPress={()=>refresh(value=>value+1)}/>
+    </Notice>}
     {undo.length>0 && <View style={styles.undoBar}>
       <Text style={styles.undoText}>已移除 {undo.length} 项</Text>
       <Button label="撤销移除" primary disabled={busy} onPress={undoRemoval}/>
@@ -328,7 +353,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     style={styles.list} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
     onRefresh={trash === null ? (mount ? ()=>{setRefreshing(true);refreshSpaces();reload();} : ()=>{setRefreshing(true);refreshSpaces();}) : ()=>{setRefreshing(true);act(async ()=>setTrash(await api<Trash[]>('/trash/list'))).finally(()=>setRefreshing(false));}} refreshing={refreshing}
     onEndReached={()=>{if (trash===null && mount && !category && !search.trim() && !loading && items.length > 0 && items.length < total) setPage(number=>number+1);}}
-    ListEmptyComponent={mount || trash !== null ? <View style={styles.empty}><Text style={styles.emptyTitle}>{loading ? '正在读取…' : trash !== null ? '回收站为空' : search.trim() ? '未找到匹配的文件' : category ? '此分类下暂无文件' : '此文件夹为空'}</Text></View> : null}
+    ListEmptyComponent={!listError && (mount || trash !== null) ? <View style={styles.empty}><Text style={styles.emptyTitle}>{loading ? '正在读取…' : trash !== null ? '回收站为空' : search.trim() ? '未找到匹配的文件' : category ? '此分类下暂无文件' : '此文件夹为空'}</Text></View> : null}
     renderItem={({item})=>{
       if ('path' in item) return <View style={styles.row}>
         <Tile glyph="⌫"/>
@@ -354,10 +379,44 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
           await download(mount.id,item.relativePath ?? join(path,item.name),item.name,item.size);
           showTransfers();
         })}/>}
-        {grid ? <View style={styles.gridMenu}><Button label="⋯" quiet onPress={()=>details(item)}/></View> : <Button label="⋯" quiet onPress={()=>details(item)}/>}
+        {mount && <View style={grid ? styles.gridMenu : undefined}>
+          <Button label="⋯" accessibilityLabel={`${item.name}的详情`} quiet
+            onPress={()=>setDetails({item,mountId:mount.id,path:entryPath})}/>
+        </View>}
       </View>;
     }}/>
-    <Modal visible={picker!==null} transparent animationType="none" onRequestClose={()=>setPicker(null)}>
+    <Modal visible={active && details!==null} transparent animationType="fade" onRequestClose={()=>setDetails(null)}>
+      {details && <View style={styles.overlay}><View style={styles.sheet} accessibilityViewIsModal>
+        <View style={styles.sheetHandle}/>
+        <View style={styles.titleRow}>
+          <Text accessibilityRole="header" style={styles.sheetTitle}>{details.item.kind==='dir' ? '文件夹详情' : '文件详情'}</Text>
+          <Button label="关闭" quiet onPress={()=>setDetails(null)}/>
+        </View>
+        <ScrollView style={styles.detailsBody}>
+          <View style={styles.row}>
+            <Tile glyph={glyphFor(details.item)}/>
+            <View style={styles.entryCopy}>
+              <Text style={styles.label} selectable>{details.item.name}</Text>
+              <Text style={styles.caption}>
+                {details.item.kind==='dir' ? '文件夹' : `${details.item.size.toLocaleString()} 字节`}{!canEditDetails && ' · 只读'}
+              </Text>
+            </View>
+          </View>
+        </ScrollView>
+        {canEditDetails && <View style={styles.actions}>
+          <Button label="重命名" disabled={busy} onPress={()=>{
+            setDetails(null);
+            setEdit({name:details.item.name,originalPath:details.path});
+          }}/>
+          <Button label="移到回收站" danger disabled={busy} onPress={()=>act(async ()=>{
+            setDetails(null);
+            const result = await api<{ids:string[]}>('/fs/delete',{mountId:details.mountId,paths:[details.path]});
+            setUndo(result.ids); reload(); setMessage('已移到回收站');
+          })}/>
+        </View>}
+      </View></View>}
+    </Modal>
+    <Modal visible={active && picker!==null} transparent animationType="fade" onRequestClose={()=>setPicker(null)}>
       <View style={styles.overlay}><View style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.sheetHandle}/>
         <View style={styles.titleRow}>
@@ -374,31 +433,33 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
           });}}/>)}
       </View></View>
     </Modal>
-    <Modal visible={previewing!==null} transparent animationType="none" onRequestClose={cancelPreview}>
-      {previewing !== null && <View style={styles.overlay}><View style={styles.sheet} accessibilityViewIsModal>
-        <View style={styles.sheetHandle}/>
-        <View style={styles.titleRow}><Text accessibilityRole="header" style={styles.sheetTitle}>{previewing}</Text><Button label="取消" quiet onPress={cancelPreview}/></View>
-        <Text accessibilityLiveRegion="polite" style={styles.caption}>正在读取预览…</Text>
-      </View></View>}
-    </Modal>
-    <Modal visible={preview!==null} transparent animationType="none" onRequestClose={()=>setPreview(null)}>
+    <Modal visible={preview!==null} transparent animationType="fade" onRequestClose={cancelPreview}>
       {preview && <View style={styles.overlay}><View style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.sheetHandle}/>
-        <View style={styles.titleRow}><Text accessibilityRole="header" style={styles.sheetTitle}>{preview.item.name}</Text><Button label="关闭" quiet onPress={()=>setPreview(null)}/></View>
+        <View style={styles.titleRow}><Text accessibilityRole="header" numberOfLines={2} style={styles.sheetTitle}>{preview.item.name}</Text><Button label="关闭" quiet onPress={cancelPreview}/></View>
+        {preview.status==='loading' && <View style={styles.previewLoading}>
+          <Text accessibilityLiveRegion="polite" style={styles.caption}>正在读取预览…</Text>
+        </View>}
+        {preview.status==='error' && <>
+          <Notice tone="warn"><NoticeText tone="warn">{preview.message}</NoticeText></Notice>
+          <Button label="重试预览" onPress={()=>openPreview(preview.item,preview.mountId,preview.path)}/>
+        </>}
+        {preview.status==='ready' && <>
         {preview.result.kind==='image' && <Image accessibilityLabel={preview.item.name} resizeMode="contain" style={styles.previewImage} source={{uri:preview.result.content}}/>}
         {preview.result.kind==='video' && <>
           {preview.result.poster && <Image accessibilityLabel={preview.item.name} resizeMode="contain" style={styles.previewImage} source={{uri:preview.result.poster}}/>}
-          <Text style={styles.caption}>{preview.result.poster ? '视频封面（首帧）' : '无法生成视频封面，可下载后播放。'}</Text>
+          <Text style={styles.caption}>{preview.result.poster ? '视频封面' : '无法生成视频封面，可下载后播放。'}</Text>
         </>}
         {preview.result.kind==='text' && <ScrollView style={styles.previewText}><Text selectable style={styles.caption}>{preview.result.content}</Text></ScrollView>}
         {preview.result.exif && (preview.result.exif.takenAt || preview.result.exif.latitude != null) && <Text style={styles.caption}>
           {[preview.result.exif.takenAt ? `拍摄时间 ${new Date(preview.result.exif.takenAt).toLocaleString('zh-CN')}` : '', preview.result.exif.latitude != null && preview.result.exif.longitude != null ? `位置 ${preview.result.exif.latitude.toFixed(5)}, ${preview.result.exif.longitude.toFixed(5)}` : ''].filter(Boolean).join(' · ')}
         </Text>}
         {['large','unsupported'].includes(preview.result.kind) && <Text style={styles.caption}>此文件可下载后打开。</Text>}
-        {mount && <Button label="下载文件" primary disabled={busy} onPress={()=>act(async()=>{
-          await download(mount.id,preview.item.relativePath ?? join(path,preview.item.name),preview.item.name,preview.item.size);
-          setPreview(null);showTransfers();
-        })}/>}
+        </>}
+        <Button label="下载文件" primary disabled={busy || preview.status==='loading'} onPress={()=>act(async()=>{
+          await download(preview.mountId,preview.path,preview.item.name,preview.item.size);
+          cancelPreview();showTransfers();
+        })}/>
       </View></View>}
     </Modal>
   </>;
@@ -439,10 +500,12 @@ const styles=StyleSheet.create({
   button:{minHeight:42,justifyContent:'center',alignItems:'center',borderRadius:12,paddingHorizontal:12,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:'rgba(255,255,255,0.56)'},
   primaryButton:{backgroundColor:colors.accent,borderColor:colors.accent,shadowColor:'#48586C',shadowOpacity:.16,shadowRadius:10,shadowOffset:{width:0,height:3},elevation:2},
   quietButton:{backgroundColor:'transparent',borderColor:'transparent'},
+  dangerButton:{backgroundColor:colors.dangerBg},
   muted:{opacity:.5},
   action:{color:colors.ink,fontSize:14.5,fontWeight:'500'},
   primaryAction:{color:'#FFFFFF',fontWeight:'600'},
   quietAction:{color:colors.accent},
+  dangerAction:{color:colors.danger},
   input:{flex:1,minWidth:0,minHeight:44,borderWidth:1,borderRadius:12,borderColor:colors.line,backgroundColor:'rgba(255,255,255,0.78)',paddingHorizontal:12,color:colors.ink,fontSize:14.5},
   empty:{alignItems:'center',paddingVertical:32,paddingHorizontal:16},
   emptyTitle:{color:colors.ink3,fontSize:13},
@@ -451,6 +514,8 @@ const styles=StyleSheet.create({
   sheet:{backgroundColor:colors.window,paddingHorizontal:18,paddingTop:8,paddingBottom:30,gap:12,borderTopLeftRadius:24,borderTopRightRadius:24,borderWidth:1,borderColor:colors.glassBorder},
   sheetHandle:{width:38,height:4,borderRadius:2,backgroundColor:'rgba(60,66,78,0.18)',alignSelf:'center',marginVertical:4},
   sheetTitle:{fontSize:18,fontWeight:'600',color:colors.ink,flex:1},
+  detailsBody:{maxHeight:200},
+  previewLoading:{minHeight:156,justifyContent:'center',alignItems:'center'},
   previewImage:{height:260,width:'100%',borderRadius:14},
   thumb:{width:46,height:46,borderRadius:12,backgroundColor:'rgba(255,255,255,0.5)'},
   gridThumb:{width:'100%',height:112,borderRadius:14},

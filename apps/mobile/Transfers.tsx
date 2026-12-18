@@ -44,22 +44,27 @@ export default function Transfers({session}: {session: TransferHost}) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [completed, setCompleted] = useState(false);
   const [message, setMessage] = useState('');
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [readRevision, setReadRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const {computer, username, token} = session;
   useEffect(() => {
     let current = true;
+    let pending = false;
     const load = async () => {
+      if (pending) return;
+      pending = true;
       try {
         const result = JSON.parse(await nativeTransfer.tasks(computer.id, username)) as Task[];
-        if (current) setTasks(result);
+        if (current) { setTasks(result); setLoadState('ready'); }
       } catch {
-        if (current) setMessage('无法读取传输任务。');
-      }
+        if (current) setLoadState('error');
+      } finally { pending = false; }
     };
     load();
     const timer = setInterval(load, 500);
     return () => {current = false; clearInterval(timer);};
-  }, [computer.id, username]);
+  }, [computer.id, username, readRevision]);
 
   async function control(selection: Task[], action: Operation) {
     setBusy(true);
@@ -85,7 +90,7 @@ export default function Transfers({session}: {session: TransferHost}) {
       <View><Text accessibilityRole="header" style={styles.title}>传输</Text><Text style={styles.note}>查看上传、下载和失败重试。</Text></View>
     </View>
     <View style={styles.segments} accessibilityLabel="传输状态">
-      {([['active', '进行中', active.length], ['done', '已完成', done.length]] as const).map(([mode, label, count]) => {
+      {([['active', '待处理', active.length], ['done', '已完成', done.length]] as const).map(([mode, label, count]) => {
         const on = completed === (mode === 'done');
         return <Pressable key={mode} accessibilityRole="button" accessibilityState={{selected: on}} onPress={() => setCompleted(mode === 'done')}
           style={[styles.segment, on && styles.segmentActive]}>
@@ -94,12 +99,14 @@ export default function Transfers({session}: {session: TransferHost}) {
       })}
     </View>
     {message !== '' && <Notice><NoticeText>{message}</NoticeText></Notice>}
-    {!completed && (pending.length > 0 || paused.length > 0) && <View style={styles.buttons}>
+    {!completed && loadState === 'ready' && (pending.length > 0 || paused.length > 0) && <View style={styles.buttons}>
       {pending.length > 0 && <Action label="全部暂停" disabled={busy} onPress={() => control(pending, 'pause')}/>}
       {paused.length > 0 && <Action label="全部继续" disabled={busy} onPress={() => control(paused, 'resume')}/>}
     </View>}
-    {shown.length === 0 && <View style={styles.empty}><Text style={styles.note}>{completed ? '暂无传输记录' : '暂无待传输的文件'}</Text></View>}
-    {shown.map(task => {
+    {loadState === 'loading' && <Notice><NoticeText>正在读取传输任务…</NoticeText></Notice>}
+    {loadState === 'error' && <Notice tone="warn"><NoticeText tone="warn">无法读取传输任务。</NoticeText><Action label="重新读取" onPress={()=>{setLoadState('loading'); setReadRevision(value=>value+1);}}/></Notice>}
+    {loadState === 'ready' && shown.length === 0 && <View style={styles.empty}><Text style={styles.note}>{completed ? '暂无传输记录' : '暂无待传输的文件'}</Text></View>}
+    {loadState === 'ready' && shown.map(task => {
       const percent = task.status === 'done' ? 100 : task.size > 0 ? Math.min(100, Math.floor(task.transferred / task.size * 100)) : 0;
       const speed = task.speed ?? 0;
       const running = task.status === 'running';
