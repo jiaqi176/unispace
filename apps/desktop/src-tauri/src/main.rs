@@ -244,6 +244,13 @@ fn write_log(log_dir: &Path, crash: bool, text: &str) {
 }
 
 #[tauri::command]
+fn report_ui_log(host: State<'_, Host>, error: bool, message: String) {
+    let prefix = if error { "界面错误" } else { "界面" };
+    let message: String = message.chars().take(512).collect();
+    write_log(&host.data.join("logs"), false, &format!("{prefix}：{message}"));
+}
+
+#[tauri::command]
 fn snapshot(host: State<'_, Host>) -> Snapshot {
     let runtime = host.runtime.lock().unwrap();
     let settings = runtime.settings.as_ref();
@@ -299,9 +306,13 @@ fn snapshot(host: State<'_, Host>) -> Snapshot {
 }
 
 #[tauri::command]
-async fn inspect_directory(path: PathBuf) -> Result<Disk, String> {
-    let disk = disk_for(&path).ok_or("无法读取此磁盘的可用空间。")?;
-    Ok(disk)
+async fn inspect_directory(host: State<'_, Host>, path: PathBuf) -> Result<Option<Disk>, String> {
+    let path = if path == host.default_root && !path.exists() {
+        path
+    } else {
+        store::canonical_dir(&path)?
+    };
+    Ok(disk_for(&path))
 }
 
 fn autostart(enabled: bool) -> Result<(), String> {
@@ -573,11 +584,13 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            report_ui_log,
             inspect_directory,
             finish_setup,
             toggle_service,
             copy_address,
             pairing_state,
+            pending_pairing_requests,
             decide_pairing,
             revoke_device,
             disconnect_device,
@@ -615,7 +628,7 @@ fn main() {
             };
             let setup_needed = settings.is_none();
             let log_dir = data.join("logs");
-            telemetry::init(&data.join("logbrew-queue"));
+            telemetry::init();
             let previous_panic = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 write_log(
@@ -831,16 +844,30 @@ fn pairing_state(host: State<'_, Host>) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"code":code,"qr":qr,"pending":pairing.pending(),"devices":devices}))
 }
 #[tauri::command]
-fn decide_pairing(host: State<'_, Host>, id: String, allow: bool) -> Result<(), String> {
+fn pending_pairing_requests(host: State<'_, Host>) -> Vec<pairing::Pending> {
     let runtime = host.runtime.lock().unwrap();
     if runtime.service.is_none() {
-        return Err("服务已暂停。".into());
+        return Vec::new();
     }
-    runtime
-        .pairing
-        .as_ref()
-        .ok_or("请先完成主机配置。")?
-        .decide(&id, allow)
+    runtime.pairing.as_ref().map_or_else(Vec::new, pairing::Pairing::pending)
+}
+#[tauri::command]
+fn decide_pairing(host: State<'_, Host>, id: String, allow: bool) -> Result<(), String> {
+    let result = {
+        let runtime = host.runtime.lock().unwrap();
+        if runtime.service.is_none() {
+            Err("服务已暂停。".into())
+        } else if let Some(pairing) = &runtime.pairing {
+            pairing.decide(&id, allow)
+        } else {
+            Err("请先完成主机配置。".into())
+        }
+    };
+    if let Err(reason) = &result {
+        let action = if allow { "允许连接" } else { "拒绝连接" };
+        write_log(&host.data.join("logs"), false, &format!("设备授权提交失败（{action}）：{reason}"));
+    }
+    result
 }
 #[tauri::command]
 fn revoke_device(host: State<'_, Host>, id: String) -> Result<(), String> {

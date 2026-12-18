@@ -91,9 +91,12 @@ function Home() {
   const [remaining,setRemaining] = useState<number|null>(null);
   const [searching,setSearching] = useState(true);
   const [busy,setBusy] = useState(false);
+  const [pairProgress,setPairProgress] = useState('');
+  const [savingPair,setSavingPair] = useState(false);
   const [message,setMessage] = useState('');
   const scanInFlight = useRef<Promise<Host[]>|null>(null);
   const activePair = useRef(0);
+  const pairingInFlight = useRef(false);
   const remembered = useRef<Session|null>(null);
   const reconnectInFlight = useRef(false);
   const appUpdate = useAppUpdate();
@@ -219,46 +222,65 @@ function Home() {
     finally {setBusy(false);}
   };
   const pair = async (withCode:boolean) => {
-    if (!selected || busy) return;
+    if (!selected || busy || pairingInFlight.current) return;
+    if (withCode && !/^\d{6}$/.test(code)) { setMessage('请输入六位配对码。'); return; }
     const target = selected;
     const operation = ++activePair.current;
+    pairingInFlight.current = true;
     setMessage(''); setBusy(true);
+    setPairProgress(withCode ? '正在验证配对码…' : '正在发送授权请求…');
     try {
       const info = await request<ServerInfo>(target,'/system/info');
-      if (info.serverId !== target.id) throw new Error('电脑身份已更改。');
+      if (operation !== activePair.current) return;
+      if (info.serverId !== target.id) throw new RequestError('HOST_CHANGED','电脑身份已更改，请返回重新查找。');
       if (!(await confirmCertificate(info,target))) throw new RequestError('CERT_CANCELLED','未确认电脑证书指纹。');
+      if (operation !== activePair.current) return;
       const details = {serverId:target.id,deviceName:await lan.deviceName(),platform:'android'};
+      if (operation !== activePair.current) return;
       let result:PairResult|undefined;
       if (withCode) {
-        if (!/^\d{6}$/.test(code)) throw new RequestError('INVALID_CODE','请输入六位配对码。');
         result=await request<PairResult>(target,'/auth/pair',post({...details,code}));
       } else {
-        const {requestId} = await request<{requestId:string}>(target,'/auth/pair/request',post(details));
-        const until = Date.now()+15000;
+        const {requestId,expiresInSeconds} = await request<{requestId:string; expiresInSeconds?:number}>(target,'/auth/pair/request',post(details));
+        const until = Date.now()+(expiresInSeconds ?? 15)*1000;
         while (operation===activePair.current && Date.now() < until+500) {
           setRemaining(Math.max(0,Math.ceil((until-Date.now())/1000)));
-          const reply=await request<PairResult&{status:string}>(target,`/auth/pair/request/${encodeURIComponent(requestId)}`);
+          const reply=await request<PairResult&{status:string; reason?:string}>(target,`/auth/pair/request/${encodeURIComponent(requestId)}`);
+          if (operation !== activePair.current) return;
           if (reply.status==='approved') {result=reply;break;}
-          if (reply.status==='denied') break;
+          if (reply.status==='denied') {
+            const outcome = reply.reason==='declined' ? '电脑已拒绝连接。请确认后重试，或输入配对码。'
+              : reply.reason==='expired' ? '授权等待超时。请重新请求，或输入配对码。'
+              : reply.reason==='unavailable' ? '授权请求已失效。请重新请求，或输入配对码。'
+              : '请求被拒绝或已超时。请重新请求，或输入配对码。';
+            throw new RequestError('PAIR_ENDED',outcome);
+          }
           await delay(600);
         }
-        if (!result) throw new RequestError('PAIR_DENIED','请求被拒绝或已超时。请重新请求，或输入配对码。');
+        if (operation !== activePair.current) return;
+        if (!result) throw new RequestError('PAIR_ENDED','授权等待超时。请重新请求，或输入配对码。');
       }
       if (operation!==activePair.current) return;
       const trusted={computer:target,token:result.token,username:result.username};
-      await lan.remember(JSON.stringify(trusted));
+      setSavingPair(true); setRemaining(null); setPairProgress('正在保存设备信任…');
+      try { await lan.remember(JSON.stringify(trusted)); }
+      catch { throw new RequestError('PAIR_SAVE_FAILED','无法在手机上保存连接。请重试。'); }
+      if (operation!==activePair.current) return;
       remembered.current=trusted; setSession(trusted); setOnline(true); setSelected(null); setCode(''); setTab('home'); setBackupOpen(false); setMessage('');
     } catch(error) {
       if (operation===activePair.current) {
-        reportError(error, {screen: 'pair', metadata: {withCode}});
+        const errorCode = error instanceof RequestError ? error.code : 'PAIR_FAILED';
+        if (!['PAIR_ENDED','INVALID_CODE','CERT_CANCELLED','BUSY'].includes(errorCode)) {
+          reportError(error, {screen: 'pair', metadata: {withCode, code: errorCode}});
+        }
         setMessage(say(error));
       }
     }
-    finally {if(operation===activePair.current){setBusy(false);setRemaining(null);}}
+    finally {if(operation===activePair.current){pairingInFlight.current=false;setBusy(false);setRemaining(null);setPairProgress('');setSavingPair(false);}}
   };
   const reconnectTrusted = async () => {
     const trusted = remembered.current;
-    if (!trusted) return;
+    if (!trusted || reconnectInFlight.current) return;
     reconnectInFlight.current = true;
     try { await connect(trusted, trusted.computer, true); }
     finally { reconnectInFlight.current = false; }
@@ -359,7 +381,12 @@ function Home() {
     {text: '取消', style: 'cancel'},
     {text: '解除配对', style: 'destructive', onPress: () => forget().catch(() => setMessage('无法解除配对，请重试。'))},
   ]);
-  const back = () => {activePair.current++;setRemaining(null);setBusy(false);setSelected(null);setMessage('');setShowCode(false);};
+  const back = () => {
+    if (savingPair) return;
+    activePair.current++;
+    pairingInFlight.current=false;
+    setRemaining(null);setPairProgress('');setBusy(false);setSelected(null);setMessage('');setShowCode(false);
+  };
 
   if (session && !selected) {
     const openTab = (next: Tab) => {
@@ -502,15 +529,16 @@ function Home() {
       /> : null}
       {message!=='' && <Notice tone="warn"><NoticeText tone="warn">{message}</NoticeText></Notice>}
       {selected ? <View style={styles.group}>
-        {remaining!==null && <Notice><NoticeText>请在 Windows 上允许连接。剩余 {remaining} 秒。</NoticeText></Notice>}
+        {remaining!==null ? <Notice><NoticeText>请在 Windows 上允许连接。剩余 {remaining} 秒。</NoticeText></Notice>
+          : pairProgress !== '' && <Notice><NoticeText>{pairProgress}</NoticeText></Notice>}
         {showCode && <View style={styles.panel}>
           <Text style={styles.fieldLabel}>六位配对码</Text>
-          <TextInput accessibilityLabel="六位配对码" value={code} onChangeText={setCode} keyboardType="number-pad" maxLength={6} style={styles.input}/>
+          <TextInput accessibilityLabel="六位配对码" value={code} onChangeText={setCode} editable={!busy} keyboardType="number-pad" maxLength={6} style={styles.input}/>
           <Action label="使用配对码连接" disabled={busy} onPress={()=>pair(true)}/>
         </View>}
         <Action label="请求电脑授权" disabled={busy} onPress={()=>pair(false)}/>
         {!showCode && <Action label="输入配对码" secondary disabled={busy} onPress={()=>setShowCode(true)}/>}
-        <Action label={busy?'取消并返回':'返回附近的电脑'} secondary onPress={back}/>
+        <Action label={busy?'取消并返回':'返回附近的电脑'} secondary disabled={savingPair} onPress={back}/>
       </View> : session && online ? <View style={styles.group}>
         <View style={styles.panel}>
           <View style={styles.row}><View style={styles.rowMain}><Text style={styles.rowLabel}>这部手机已受信任</Text><Text style={styles.copy}>之后打开 UniSpace 会自动连接。</Text></View><Tag label="已信任" dot/></View>

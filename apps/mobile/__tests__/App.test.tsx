@@ -6,6 +6,7 @@ import React from 'react';
 import {AppState, NativeModules, Text} from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import App from '../App';
+import {reportError} from '../Telemetry';
 
 jest.mock('react-native-safe-area-context', () =>
   jest.requireActual('react-native-safe-area-context/jest/mock').default,
@@ -40,6 +41,62 @@ test('renders correctly', async () => {
   });
   await ReactTestRenderer.act(async () => app.unmount());
 }, 15000);
+
+const pairingHost = {id: 'pairing-fixture', name: 'Pairing PC', host: '10.0.2.2', port: 8787};
+const press = (app: ReactTestRenderer.ReactTestRenderer, label: string) => {
+  const text = app.root.findAllByType(Text).find(node => node.props.children === label);
+  let node = text?.parent;
+  while (node && typeof node.props.onPress !== 'function') node = node.parent;
+  if (!node) throw new Error(`Button not found: ${label}`);
+  node.props.onPress();
+};
+
+test.each([
+  ['declined', '电脑已拒绝连接。'],
+  ['expired', '授权等待超时。'],
+  [undefined, '请求被拒绝或已超时。'],
+])('shows the pairing outcome %s without reporting a system error', async (reason, expected) => {
+  NativeModules.UnispaceLan.discover.mockResolvedValueOnce([pairingHost]);
+  jest.mocked(reportError).mockClear();
+  const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input);
+    const value = url.endsWith('/system/info') ? {serverId: pairingHost.id}
+      : url.endsWith('/auth/pair/request') ? {requestId: 'fixture', expiresInSeconds: 15}
+      : {status: 'denied', reason};
+    return {ok: true, json: async () => value} as Response;
+  });
+  let app!: ReactTestRenderer.ReactTestRenderer;
+  try {
+    await ReactTestRenderer.act(async () => { app = ReactTestRenderer.create(<App />); });
+    await ReactTestRenderer.act(async () => press(app, 'Pairing PC'));
+    await ReactTestRenderer.act(async () => press(app, '请求电脑授权'));
+    const texts = app.root.findAllByType(Text).map(node => node.props.children).flat().join(' ');
+    expect(texts).toContain(expected);
+    expect(reportError).not.toHaveBeenCalled();
+  } finally {
+    await ReactTestRenderer.act(async () => app?.unmount());
+    fetchMock.mockRestore();
+  }
+});
+
+test('cancelling during host preflight does not send an authorization request', async () => {
+  NativeModules.UnispaceLan.discover.mockResolvedValueOnce([pairingHost]);
+  let finishPreflight!: (value: Response) => void;
+  const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finishPreflight = resolve; }));
+  let app!: ReactTestRenderer.ReactTestRenderer;
+  try {
+    await ReactTestRenderer.act(async () => { app = ReactTestRenderer.create(<App />); });
+    await ReactTestRenderer.act(async () => press(app, 'Pairing PC'));
+    await ReactTestRenderer.act(async () => press(app, '请求电脑授权'));
+    expect(app.root.findAllByType(Text).some(node => node.props.children === '正在发送授权请求…')).toBe(true);
+    await ReactTestRenderer.act(async () => press(app, '取消并返回'));
+    await ReactTestRenderer.act(async () => finishPreflight({ok: true, json: async () => ({serverId: pairingHost.id})} as Response));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally {
+    await ReactTestRenderer.act(async () => app?.unmount());
+    fetchMock.mockRestore();
+  }
+});
 
 test('reconnects after regaining network and clears a revoked session', async () => {
   const computer = {id: 'fixture', name: 'Test PC', host: '10.0.2.2', port: 8789};

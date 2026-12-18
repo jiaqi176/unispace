@@ -10,13 +10,11 @@
     "test": "jest"
   },
   "dependencies": {
-    "@logbrew/react-native": "^0.1.56",
-    "@logbrew/sdk": "^0.1.56",
     "@react-native/new-app-screen": "0.81.6",
+    "@sentry/react-native": "8.40.1",
     "react": "19.1.4",
     "react-native": "0.81.6",
-    "react-native-safe-area-context": "^5.5.2",
-    "react-native-url-polyfill": "^4.0.0"
+    "react-native-safe-area-context": "^5.5.2"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

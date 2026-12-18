@@ -22,6 +22,7 @@ use uuid::Uuid;
 pub(crate) type ApiError = (StatusCode, Json<Value>);
 pub(crate) type Reply = Result<Json<Value>, ApiError>;
 const ONLINE_WINDOW: Duration = Duration::from_secs(20);
+const APPROVAL_WINDOW: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct Pairing {
@@ -573,11 +574,11 @@ async fn request(
         Request {
             ip: addr.ip(),
             name: input.device_name,
-            until: Instant::now() + Duration::from_secs(15),
+            until: Instant::now() + APPROVAL_WINDOW,
             result: None,
         },
     );
-    Ok(Json(json!({"requestId":id})))
+    Ok(Json(json!({"requestId":id,"expiresInSeconds":APPROVAL_WINDOW.as_secs()})))
 }
 async fn poll(
     State(pairing): State<Pairing>,
@@ -602,7 +603,9 @@ async fn poll(
                 until,
                 ..
             }) if *until > Instant::now() => json!({"status":"pending"}),
-            _ => json!({"status":"denied"}),
+            Some(Request { result: Some(None), .. }) => json!({"status":"denied","reason":"declined"}),
+            Some(_) => json!({"status":"denied","reason":"expired"}),
+            None => json!({"status":"denied","reason":"unavailable"}),
         };
     Ok(Json(response))
 }
@@ -709,6 +712,24 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(info["serverId"], pairing.settings.server_id);
         assert_eq!(info["port"], service.port);
+        let credentials = json!({"serverId":pairing.settings.server_id,"deviceName":"Test Android","platform":"android"}).to_string();
+        for reason in ["declined", "expired"] {
+            let (status, reply) = send(service.port, "POST", "/auth/pair/request", None, &credentials);
+            assert_eq!(status, 200);
+            assert_eq!(reply["expiresInSeconds"], APPROVAL_WINDOW.as_secs());
+            let id = reply["requestId"].as_str().unwrap();
+            let path = format!("/auth/pair/request/{id}");
+            assert_eq!(send(service.port, "GET", &path, None, "").1, json!({"status":"pending"}));
+            if reason == "declined" {
+                pairing.decide(id, false).unwrap();
+            } else {
+                let mut session = pairing.inner.lock().unwrap();
+                session.requests.get_mut(id).unwrap().until = Instant::now() - Duration::from_secs(1);
+            }
+            assert_eq!(send(service.port, "GET", &path, None, "").1, json!({"status":"denied","reason":reason}));
+            assert!(pairing.pending().is_empty());
+        }
+        assert!(pairing.devices().unwrap().is_empty());
         let input = json!({"serverId":pairing.settings.server_id,"deviceName":"Test Android","platform":"android","code":pairing.code()}).to_string();
         let (status, response) = send(service.port, "POST", "/auth/pair", None, &input);
         assert_eq!(status, 200);

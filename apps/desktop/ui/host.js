@@ -6,11 +6,51 @@ const pairDialog = document.querySelector('#pair-dialog');
 const requestDialog = document.createElement('dialog');
 requestDialog.id = 'request-dialog';
 requestDialog.className = 'sheet';
+requestDialog.setAttribute('aria-labelledby', 'request-title');
 document.body.appendChild(requestDialog);
 const dismissedRequests = new Set();
-requestDialog.addEventListener('close', () => {
+requestDialog.addEventListener('cancel', event => {
+  if (requestDecisionRunning) { event.preventDefault(); return; }
   if (requestDialog.dataset.id) dismissedRequests.add(requestDialog.dataset.id);
 });
+let requestDecisionRunning = false;
+let requestDecisionVersion = 0;
+requestDialog.addEventListener('click', event => {
+  const button = event.target.closest('[data-action="approve"], [data-action="deny"]');
+  if (button) submitPairingDecision(button);
+});
+
+async function submitPairingDecision(button) {
+  const {id, action} = button.dataset;
+  if (requestDecisionRunning || !id) return;
+  const inDialog = requestDialog.open && requestDialog.dataset.id === id;
+  const allow = action === 'approve';
+  const buttons = inDialog ? [...requestDialog.querySelectorAll('[data-action]')] : [button];
+  const status = inDialog ? requestDialog.querySelector('[data-request-status]') : null;
+  requestDecisionRunning = true;
+  requestDecisionVersion++;
+  for (const control of buttons) control.disabled = true;
+  if (status) status.textContent = '正在提交…';
+  try {
+    await invoke('decide_pairing', {id, allow});
+    dismissedRequests.add(id);
+    if (pairing) pairing.pending = pairing.pending.filter(item => item.id !== id);
+    if (inDialog) requestDialog.close();
+    showFeedback(allow ? '已允许连接，请在手机上继续。' : '已拒绝连接请求。');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (status) status.textContent = message;
+    else showFeedback(message);
+    window.unispaceUiLog?.('ERROR',
+      allow ? 'pairing_decision_failed action=approve' : 'pairing_decision_failed action=deny');
+  } finally {
+    for (const control of buttons) control.disabled = false;
+    requestDecisionRunning = false;
+    if (activePage === 'devices') render();
+    refreshPendingRequests();
+    refresh();
+  }
+}
 const confirmDialog = document.createElement('dialog');
 confirmDialog.id = 'confirm-dialog';
 confirmDialog.className = 'sheet';
@@ -71,6 +111,10 @@ let loading = false;
 let requestRunning = false;
 let feedbackTimer;
 let pairing;
+let pendingRequests = [];
+let pairingRefreshRunning = false;
+let pairingRefreshFailed = false;
+let lastPageHtml;
 let spaces = [];
 let uploads = [];
 let transferError = '';
@@ -106,6 +150,7 @@ const drawings = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1-1.9 1.9-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.1h-2.7v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1-1.9-1.9.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1h-.1v-2.7h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1 1.9-1.9.1.1a1.6 1.6 0 0 0 1.8.3 1.6 1.6 0 0 0 1-1.5v-.1H15v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1 1.9 1.9-.1.1a1.6 1.6 0 0 0-.3 1.8 1.6 1.6 0 0 0 1.5 1h.1V14h-.1a1.6 1.6 0 0 0-1.5 1Z" transform="translate(-1.4 -.6)"/>',
   shield: '<path d="M12 3c3 2 5 3 8 3v6c0 4.5-3.2 7.5-8 9-4.8-1.5-8-4.5-8-9V6c3 0 5-1 8-3Z"/><path d="m9 12 2 2 4-4"/>',
   trash: '<path d="M3 6h18M8 6V3h8v3m3 0-1 15H6L5 6m5 4v7m4-7v7"/>',
+  refresh: '<path d="M20 4v5h-5M4 20v-5h5M4.6 9a8 8 0 0 1 13.2-2.7L20 9M4 15l2.2 2.7A8 8 0 0 0 19.4 15"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
@@ -182,21 +227,28 @@ pairDialog.addEventListener('close', () => {
 });
 
 function syncRequestDialog() {
-  const pending = pairing?.pending?.find(item => !dismissedRequests.has(item.id));
-  if (!pending) {
-    if (requestDialog.open) requestDialog.close();
-    return;
+  for (const id of dismissedRequests) {
+    if (!pendingRequests.some(item => item.id === id)) dismissedRequests.delete(id);
   }
+  if (requestDecisionRunning) return;
   if (requestDialog.open) {
-    if (requestDialog.dataset.id === pending.id) {
-      const remaining = requestDialog.querySelector('[data-remaining]');
-      if (remaining) remaining.textContent = `剩余 ${pending.seconds} 秒`;
+    const showing = pendingRequests.find(item => item.id === requestDialog.dataset.id);
+    const remaining = requestDialog.querySelector('[data-remaining]');
+    if (showing) {
+      remaining.textContent = `剩余 ${showing.seconds} 秒`;
+    } else {
+      const status = requestDialog.querySelector('[data-request-status]');
+      if (!status.textContent) { requestDialog.close(); showFeedback('连接请求已结束，请在手机上重新发起。'); return; }
+      remaining.textContent = '请求已结束';
+      requestDialog.querySelectorAll('[data-action]').forEach(button => { button.disabled = true; });
+      requestDialog.querySelector('[data-close-request]').hidden = false;
     }
     return;
   }
-  if (pairDialog.open || confirmDialog.open) return;
+  const pending = pendingRequests.find(item => !dismissedRequests.has(item.id));
+  if (!pending || document.querySelector('dialog[open]')) return;
   requestDialog.dataset.id = pending.id;
-  requestDialog.innerHTML = `<div class="dialog-head"><h2>设备请求连接</h2></div><div class="pair-info"><p class="dialog-copy"><strong>${escape(pending.name)}</strong> 请求连接这台电脑。</p><p class="muted">Android · ${escape(pending.ip)} · <span data-remaining>剩余 ${pending.seconds} 秒</span></p><div class="dialog-actions">${btnHtml('允许连接', 'approve', 'primary', '', ` data-id="${escape(pending.id)}"`)}${btnHtml('拒绝', 'deny', '', '', ` data-id="${escape(pending.id)}"`)}</div></div>`;
+  requestDialog.innerHTML = `<div class="dialog-head"><h2 id="request-title">设备请求连接</h2></div><div class="pair-info"><p class="dialog-copy"><strong>${escape(pending.name)}</strong> 请求连接这台电脑。</p><p class="muted">Android · ${escape(pending.ip)} · <span data-remaining>剩余 ${pending.seconds} 秒</span></p><p class="pair-feedback" role="status" data-request-status></p><div class="dialog-actions">${btnHtml('允许连接', 'approve', 'primary', '', ` data-id="${escape(pending.id)}"`)}${btnHtml('拒绝', 'deny', '', '', ` data-id="${escape(pending.id)}"`)}<form method="dialog" data-close-request hidden><button class="btn">关闭</button></form></div></div>`;
   requestDialog.showModal();
 }
 
@@ -431,27 +483,47 @@ function wizard(data) {
 }
 
 function render(focus = false) {
-  if (!current || pairDialog.open || (activePage === 'files' && app.querySelector('#file-entries'))) return;
+  if (!current || pairDialog.open || requestDialog.open) return;
   const focused = document.activeElement?.dataset;
   const statusNode = document.querySelector('#window-status');
   if (statusNode) statusNode.innerHTML = current.configured ? tagHtml(states[current.status] || current.status, current.status === 'running' && !current.problem ? '' : 'warn', true) : '';
   if (!current.configured && current.problem && current.status === 'error' && !current.defaultRoot) {
     navigation.hidden = true;
     app.innerHTML = `<div class="page"><p class="notice warn" role="alert">${escape(current.problem)}</p></div>`;
-  } else {
-    app.innerHTML = current.configured ? pageContent(current) : wizard(current);
+    lastPageHtml = undefined;
+  } else if (activePage !== 'files' || !app.querySelector('#file-entries')) {
+    const html = current.configured ? pageContent(current) : wizard(current);
+    if (lastPageHtml !== html || focus) app.innerHTML = html;
+    lastPageHtml = html;
     navigation.hidden = !current.configured;
     navigation.querySelectorAll('[data-page]').forEach(button => {
       if (button.dataset.page === activePage) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
+    if (activePage === 'files' && current.configured) refreshFilePanel();
   }
-  if (activePage === 'files' && current.configured) refreshFilePanel();
   if (focus) app.querySelector('h2[tabindex]')?.focus();
   else if (focused?.page) navigation.querySelector('[data-page="' + CSS.escape(focused.page) + '"]')?.focus({preventScroll:true});
   else if (focused) Array.from(app.querySelectorAll('[data-action]')).find(node => node.dataset.action === focused.action && node.dataset.id === focused.id)?.focus({preventScroll:true});
   if (!current.configured && draft.step === 0) inspect();
-  syncRequestDialog();
+}
+
+async function refreshPendingRequests() {
+  if (!current?.configured || pairingRefreshRunning || requestDecisionRunning) return;
+  pairingRefreshRunning = true;
+  const decisionVersion = requestDecisionVersion;
+  try {
+    const next = await invoke('pending_pairing_requests');
+    pairingRefreshFailed = false;
+    if (decisionVersion !== requestDecisionVersion) return;
+    pendingRequests = next;
+    syncRequestDialog();
+  } catch {
+    if (!pairingRefreshFailed) window.unispaceUiLog?.('ERROR', 'pending_pairing_requests_unavailable');
+    pairingRefreshFailed = true;
+  } finally {
+    pairingRefreshRunning = false;
+  }
 }
 
 async function inspect() {
@@ -459,12 +531,18 @@ async function inspect() {
   const status = app.querySelector('#disk-space');
   if (!input || !status) return;
   const path = input.value.trim();
+  const live = () => input.isConnected && input.value.trim() === path;
   try {
     const disk = await invoke('inspect_directory',{path});
-    if (input.value.trim() !== path) return;
-    status.textContent = `可用 ${humanSize(disk.free)}${disk.free < 10e9 ? '。建议保留至少 10 GB。' : ''}`;
-    status.className = disk.free < 10e9 ? 'notice warn' : 'muted';
-  } catch (error) { status.textContent = String(error); status.className = 'muted'; }
+    if (!live()) return;
+    const lowSpace = disk && disk.free < 10e9;
+    status.textContent = disk ? `可用 ${humanSize(disk.free)}${lowSpace ? '。建议保留至少 10 GB。' : ''}` : '暂时无法读取磁盘可用空间。';
+    status.className = lowSpace ? 'notice warn' : 'muted';
+  } catch (error) {
+    if (!live()) return;
+    status.textContent = String(error);
+    status.className = 'muted';
+  }
 }
 
 async function refresh() {
@@ -474,7 +552,14 @@ async function refresh() {
     const next = await invoke('snapshot');
     const old = current;
     current = next;
-    pairing = next.configured ? await invoke("pairing_state") : null;
+    if (next.configured) {
+      const decisionVersion = requestDecisionVersion;
+      try {
+        const nextPairing = await invoke('pairing_state');
+        if (decisionVersion === requestDecisionVersion && !requestDecisionRunning) pairing = nextPairing;
+      } catch { /* Keep the last known device list. Request prompts are polled independently. */ }
+      refreshPendingRequests();
+    } else pairing = null;
     if (next.configured) {
       try { spaces = await invoke('list_spaces'); } catch (error) { showFeedback(String(error)); }
     } else spaces = [];
@@ -510,6 +595,7 @@ async function refresh() {
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     navigation.hidden = !current?.configured;
+    lastPageHtml = undefined;
     app.innerHTML = `<div class="page"><header class="page-head"><div><h1 tabindex="-1">主机状态不可用</h1><p>UniSpace 会每 2 秒自动重试，也可以手动立即重试。</p></div><div class="page-actions"><button type="button" class="btn" data-action="retry">${icon('server')}立即重试</button></div></header><div class="notice warn" role="alert"><strong>无法获取主机状态</strong><p>${escape(detail)}</p></div></div>`;
   } finally { requestRunning = false; }
 }
@@ -563,9 +649,7 @@ app.addEventListener('click',async event => {
       case 'pair-info': openPairInfo(button); break;
       case 'approve':
       case 'deny':
-        if (requestDialog.open) requestDialog.close();
-        await invoke('decide_pairing',{id:button.dataset.id,allow:button.dataset.action==='approve'});
-        await refresh();
+        await submitPairingDecision(button);
         break;
       case 'toggle-dav':
         services = await invoke('toggle_dav',{enabled:!services?.davEnabled});
@@ -698,7 +782,17 @@ app.addEventListener('submit',async event => {
   }
   if (form.id !== 'setup') return;
   const data = new FormData(form);
-  if (draft.step === 0) draft.root = String(data.get('root')).trim();
+  if (draft.step === 0) {
+    const path = String(data.get('root')).trim();
+    loading = true;
+    try {
+      await invoke('inspect_directory', {path});
+      if (form.elements.root.value.trim() !== path) return;
+      draft.root = path;
+    } catch (error) {
+      return errorAt(form, String(error));
+    } finally { loading = false; }
+  }
   if (draft.step === 1) {
     const password = String(data.get('password'));
     if (password !== data.get('confirm')) return errorAt(form,'两次输入的密码不一致。');
@@ -723,5 +817,5 @@ app.addEventListener('submit',async event => {
     errorAt(form,String(error));
   } finally { loading = false; submit.disabled = false; submit.textContent = '完成设置'; }
 });
-if (tauri) { refresh(); setInterval(refresh,2000); }
+if (tauri) { refresh(); setInterval(refresh,2000); setInterval(refreshPendingRequests,1000); }
 else app.textContent = '请打开 Windows 版 UniSpace。';

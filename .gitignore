@@ -18,6 +18,8 @@ secrets/logbrew/*.server
 apps/mobile/logbrew.local.js
 apps/desktop/src-tauri/logbrew.key
 apps/desktop/ui/logbrew.local.js
+apps/desktop/src-tauri/rustrak.dsn
+apps/mobile/rustrak.local.js
 
 # Local indexes / IDE scratch / temporary exports
 temp/

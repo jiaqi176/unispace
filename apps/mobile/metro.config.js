@@ -1,5 +1,8 @@
+const { existsSync } = require('node:fs');
+const { join } = require('node:path');
 const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
-const { withLogBrewMetroConfig } = require('@logbrew/react-native/metro');
+
+const localTelemetryConfig = join(__dirname, 'rustrak.local.js');
 
 /**
  * Metro configuration
@@ -7,8 +10,19 @@ const { withLogBrewMetroConfig } = require('@logbrew/react-native/metro');
  *
  * @type {import('@react-native/metro-config').MetroConfig}
  */
-const config = {};
+const config = {
+  resolver: {
+    resolveRequest(context, moduleName, platform) {
+      if (
+        moduleName === './rustrak.local.js' &&
+        context.originModulePath === join(__dirname, 'Telemetry.ts') &&
+        !existsSync(localTelemetryConfig)
+      ) {
+        return { type: 'empty' };
+      }
+      return context.resolveRequest(context, moduleName, platform);
+    },
+  },
+};
 
-module.exports = withLogBrewMetroConfig(
-  mergeConfig(getDefaultConfig(__dirname), config),
-);
+module.exports = mergeConfig(getDefaultConfig(__dirname), config);

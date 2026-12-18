@@ -1,104 +1,48 @@
-import {AppState, Platform} from 'react-native';
-import {
-  captureReactNativeError,
-  createAppStateListener,
-  createLogBrewReactNativeClient,
-  createReactNativeFetchTransport,
-} from '@logbrew/react-native';
-import {installLogBrewReactNativeGlobalErrorHandler} from '@logbrew/react-native/global-errors';
-import type {LogBrewClient} from '@logbrew/sdk';
+import * as Sentry from '@sentry/react-native';
 
-type LocalConfig = {clientKey?: string};
-
-const RELEASE = 'unispace-mobile@0.1.7';
-
-let client: LogBrewClient | null = null;
-let stopAppState: (() => void) | undefined;
-let stopGlobalErrors: (() => void) | undefined;
-
-function loadClientKey(): string {
+function loadConfig(): {dsn?: string; debug?: boolean} {
   try {
-    const local = require('./logbrew.local.js') as LocalConfig;
-    return (local.clientKey || '').trim();
+    return require('./rustrak.local.js');
   } catch {
-    return '';
+    return {};
   }
 }
 
-export function initTelemetry(): LogBrewClient | null {
-  if (client) return client;
-  const clientKey = loadClientKey();
-  if (!clientKey) return null;
+export function initTelemetry() {
+  const config = loadConfig();
+  const dsn = config.dsn?.trim();
+  if (!dsn || Sentry.getClient()) return;
 
-  client = createLogBrewReactNativeClient({
-    clientKey,
-    persistentQueue: 'auto',
-    context: {
-      schemaVersion: 1,
-      resource: {
-        service: {name: 'unispace-mobile'},
-        deployment: {
-          environment: __DEV__ ? 'development' : 'production',
-          release: RELEASE,
-        },
-      },
-    },
-    transport: createReactNativeFetchTransport(),
+  Sentry.init({
+    dsn,
+    debug: config.debug === true,
+    environment: __DEV__ ? 'development' : 'production',
+    enableLogs: true,
+    enableAutoConsoleLogs: false,
+    sendDefaultPii: false,
+    beforeBreadcrumb: breadcrumb => breadcrumb.category === 'console' ||
+      breadcrumb.type === 'http' || breadcrumb.category === 'xhr' || breadcrumb.category === 'fetch'
+      ? null : breadcrumb,
   });
-
-  stopAppState = createAppStateListener(client, AppState, {flushOnBackground: true});
-  const globalErrors = installLogBrewReactNativeGlobalErrorHandler({client});
-  stopGlobalErrors = () => {
-    globalErrors.remove();
-  };
-
-  client.log(`evt_mobile_boot_${Date.now()}`, new Date().toISOString(), {
-    level: 'info',
-    message: 'UniSpace mobile started',
-    logger: 'unispace-mobile',
-  });
-
-  return client;
+  reportLog('UniSpace Android started');
 }
 
 export function reportError(
   error: unknown,
-  options: {
-    screen?: string; metadata?: Record<string, string | number | boolean | null>
-  } = {},
+  options: {screen?: string; metadata?: Record<string, string | number | boolean | null>} = {},
 ) {
-  if (!client) return;
-  try {
-    captureReactNativeError(client, error, {
-      platform: Platform,
-      appState: AppState,
-      screen: options.screen,
-      metadata: options.metadata,
-    });
-  } catch {
-    // Telemetry must never break product flows.
-  }
+  if (!Sentry.getClient()) return;
+  Sentry.captureException(error, {
+    tags: options.screen ? {screen: options.screen} : undefined,
+    extra: options.metadata,
+  });
 }
 
 export function reportLog(
   message: string,
   level: 'info' | 'warning' | 'error' | 'critical' = 'info',
 ) {
-  if (!client) return;
-  try {
-    client.log(`evt_mobile_${Date.now()}`, new Date().toISOString(), {
-      level,
-      message,
-      logger: 'unispace-mobile',
-    });
-  } catch {
-    // ignore
-  }
-}
-
-export function stopTelemetry() {
-  stopAppState?.();
-  stopGlobalErrors?.();
-  stopAppState = undefined;
-  stopGlobalErrors = undefined;
+  if (!Sentry.getClient()) return;
+  const severity = level === 'warning' ? 'warn' : level === 'critical' ? 'fatal' : level;
+  Sentry.logger[severity](message.slice(0, 512), {'service.name': 'unispace-android'});
 }

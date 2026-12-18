@@ -11,7 +11,7 @@ const fileSizeLabel = item => item.kind === 'dir' ? '文件夹' : humanSize(item
 const fileDateLabel = value => value ? new Date(value).toLocaleString('zh-CN', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '—';
 
 function filePanel() {
-  return `<div class="page">${pageHead('文件', '浏览个人文件与家人共享的目录。', `<button type="button" class="btn" data-file="trash">${icon('trash')}回收站</button>`)}
+  return `<div class="page">${pageHead('文件', '浏览个人文件与家人共享的目录。', `<button type="button" class="btn" data-file="refresh">${icon('refresh')}刷新</button><button type="button" class="btn" data-file="trash">${icon('trash')}回收站</button>`)}
     <section class="file-workspace">
       <div class="file-toolbar">
         <div class="workspace-controls">
@@ -44,6 +44,7 @@ function refreshFilePanel() {
 async function renderFiles() {
   const target = app.querySelector('#file-entries');
   if (!target) return;
+  clearTimeout(fileSearchTimer);
   const seq = ++fileRead;
   const live = () => target.isConnected && seq === fileRead;
   const query = app.querySelector('#file-search').value.trim();
@@ -63,7 +64,7 @@ async function renderFiles() {
       if (!live()) return;
       target.className = 'file-table trash-table';
       target.innerHTML = entries.map(item => `<div class="file-item"><span class="file-symbol doc">${icon('doc')}</span><div class="file-copy"><strong>${escape(item.path)}</strong><small>回收站</small></div><button type="button" class="btn mini-btn" data-file="restore" data-id="${escape(item.id)}">恢复</button></div>`).join('') || '<p class="empty">回收站为空。</p>';
-      return;
+      return true;
     }
     const select = app.querySelector('#file-space');
     if (!select.options.length) {
@@ -84,13 +85,13 @@ async function renderFiles() {
     if (!select.value) {
       target.className = 'file-table';
       target.innerHTML = '<p class="empty">暂无可用空间。</p>';
-      return;
+      return true;
     }
     const space = select.selectedOptions[0];
     if (!space) {
       target.className = 'file-table';
       target.innerHTML = '<p class="empty">暂无可用空间。</p>';
-      return;
+      return true;
     }
     const writable = space.dataset.perm === 'rw';
     app.querySelector('[data-file=mkdir]').hidden = !writable || Boolean(query);
@@ -100,6 +101,11 @@ async function renderFiles() {
     app.querySelector('#file-crumbs').innerHTML = crumbNames.map((name, index) => `${index ? icon('chevron') : ''}<button type="button" class="${index === crumbNames.length - 1 ? 'current' : ''}" data-file="folder" data-path="${escape(parts.slice(0, index).join('/'))}">${escape(name)}</button>`).join('');
     const result = await fileCall(query ? 'search' : 'list', { mountId: space.value, path, sort, order: sort === 'mtime' ? 'desc' : 'asc', page, q:query });
     if (!live()) return;
+    const lastPage = Math.max(1, Math.ceil(result.total / 200));
+    if (!query && page > lastPage) {
+      fileState.page = lastPage;
+      return renderFiles();
+    }
     target.className = grid ? 'file-grid' : 'file-table';
     target.toggleAttribute('data-searching', Boolean(query));
     const itemsHtml = result.items.map(item => {
@@ -110,11 +116,13 @@ async function renderFiles() {
       return `<div class="file-item"><button type="button" class="file-open" data-file="${dir ? 'folder' : 'preview'}"${attr}><span class="file-symbol ${fileClass(item)}">${icon(fileGlyph(item))}</span><span class="file-copy"><strong>${escape(item.name)}</strong><small>${escape(subtitle)}</small></span></button><span class="file-size">${escape(fileSizeLabel(item))}</span><time class="file-date" datetime="${item.mtime ? new Date(item.mtime).toISOString() : ''}">${escape(fileDateLabel(item.mtime))}</time>${writable ? `<button type="button" class="icon-btn quiet" data-file="menu"${attr} aria-label="${escape(item.name)}的更多操作" title="更多操作">${icon('dots')}</button>` : ''}</div>`;
     }).join('');
     const head = grid ? '' : '<div class="file-table-head" aria-hidden="true"><span>名称</span><span>大小</span><span>修改时间</span><span></span></div>';
-    target.innerHTML = (result.items.length ? head + itemsHtml : '') || `<div class="file-empty"><span class="tile-icon">${icon(query ? 'search' : 'folder')}</span><strong>${query ? '未找到匹配的文件。' : '此文件夹为空。'}</strong><p class="muted">${query ? '试试其他文件名，或切换空间。' : '可以新建文件夹或上传文件。'}</p></div>`;
+    const emptyHint = query ? '试试其他文件名，或切换空间。' : writable ? '可以在这里新建文件夹。' : '';
+    target.innerHTML = (result.items.length ? head + itemsHtml : '') || `<div class="file-empty"><span class="tile-icon">${icon(query ? 'search' : 'folder')}</span><strong>${query ? '未找到匹配的文件。' : '此文件夹为空。'}</strong>${emptyHint ? `<p class="muted">${emptyHint}</p>` : ''}</div>`;
     if (result.truncated) target.insertAdjacentHTML('beforeend', '<p class="empty">仅显示部分结果，请缩小搜索范围。</p>');
     if (!query && (page > 1 || page * 200 < result.total)) {
       target.insertAdjacentHTML('beforeend', `<div class="file-pages"><button type="button" class="btn mini-btn" data-file="prev" ${page === 1 ? 'disabled' : ''}>上一页</button><button type="button" class="btn mini-btn" data-file="next" ${page * 200 >= result.total ? 'disabled' : ''}>下一页</button></div>`);
     }
+    return true;
   } catch (error) {
     if (live()) {
       target.className = 'file-table';
@@ -214,10 +222,20 @@ app.addEventListener('change', event => {
 });
 app.addEventListener('click', async event => {
   const button = event.target.closest('[data-file]');
-  if (!button || button.disabled) return;
+  if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
   const {file, path, id} = button.dataset;
   try {
-    if (file === 'folder') {
+    if (file === 'refresh') {
+      button.setAttribute('aria-disabled', 'true');
+      button.lastChild.textContent = '正在刷新…';
+      try {
+        if (await renderFiles()) showFeedback('已刷新');
+      } finally {
+        button.removeAttribute('aria-disabled');
+        button.lastChild.textContent = '刷新';
+      }
+      return;
+    } else if (file === 'folder') {
       fileState.path = path;
       fileState.page = 1;
       app.querySelector('#file-search').value = '';
