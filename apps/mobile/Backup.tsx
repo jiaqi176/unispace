@@ -1,11 +1,14 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Alert, AppState, BackHandler, FlatList, Image, NativeEventEmitter, NativeModules, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
+import {AppState, BackHandler, FlatList, Image, NativeEventEmitter, NativeModules, PermissionsAndroid, Platform, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Pressable, Toggle} from './ui/Controls';
+import {useDialog} from './ui/Dialog';
 import {Chevron, Notice, NoticeText, Tag, Tile, cardShadow, colors} from './Theme';
+import {Images} from 'lucide-react-native';
 import {reportLog} from './Telemetry';
 
 type Session = {computer: {id: string; name: string; host: string; port: number}; token: string; username: string};
 type API = <T,>(path: string, body?: object, method?: string) => Promise<T>;
-type Config = {target: string; album: string | null; albums?: string[] | null; includeVideos: boolean; wifiOnly: boolean; chargingOnly: boolean; newOnly: boolean; layout: 'flat' | 'month' | 'day'; enabled: boolean};
+type Config = {target: string; album: string | null; albums?: string[] | null; includeVideos: boolean; newOnly: boolean; layout: 'flat' | 'month' | 'day'; enabled: boolean};
 type Task = {id: string; deviceId: string; deviceName: string; config: Config; done: number; pending: number; failed: number};
 type Local = {task?: string; status?: string; message?: string; phase?: string; eta?: number; total?: number; done?: number; failed?: number};
 type Album = {id: string; name: string; count: number; cover?: string};
@@ -126,8 +129,7 @@ export function useBackup(session: Session | null, online: boolean, api: API) {
       if (starting.current || AppState.currentState !== 'active') return;
       const state = localRef.current;
       if (isActive(state) || state.message === '已暂停') return;
-      const waitingForCondition = ['等待 Wi-Fi', '等待充电'].includes(state.message ?? '');
-      if (!resume && state.status && state.status !== 'done' && !waitingForCondition) return;
+      if (!resume && state.status && state.status !== 'done') return;
       starting.current = true;
       try { await runQueue(); }
       catch { /* The next state read shows the native start outcome. */ }
@@ -144,10 +146,7 @@ export function useBackup(session: Session | null, online: boolean, api: API) {
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') readLocal().then(() => check(true)).catch(() => undefined);
     });
-    const wait = setInterval(() => {
-      if (['等待 Wi-Fi', '等待充电'].includes(localRef.current.message ?? '')) check(false);
-    }, 15000);
-    return () => { subscription.remove(); foreground.remove(); clearInterval(wait); };
+    return () => { subscription.remove(); foreground.remove(); };
   }, [enabledKey, online, raw, readLocal]);
   return {items, own, local, error, active, supportsMultiAlbum, refresh, start, pause, readLocal};
 }
@@ -158,10 +157,7 @@ function Button({label, run, primary = false, danger = false, disabled = false}:
     <Text style={[styles.buttonText, primary && styles.onPrimary, danger && styles.dangerText]}>{label}</Text>
   </Pressable>;
 }
-function Toggle({label, value, set}: {label: string; value: boolean; set: (value: boolean) => void}) {
-  return <View style={styles.toggle}><Text style={styles.label}>{label}</Text><Switch accessibilityLabel={label} value={value} onValueChange={set} trackColor={{false: '#D5DAE1', true: colors.accent}} thumbColor="#FFFFFF" ios_backgroundColor="#D5DAE1"/></View>;
-}
-async function allowPhotos(videos: boolean) {
+export async function allowPhotos(videos: boolean) {
   const p = PermissionsAndroid.PERMISSIONS;
   const permissions = Number(Platform.Version) < 33 ? [p.READ_EXTERNAL_STORAGE] : videos ? [p.READ_MEDIA_IMAGES, p.READ_MEDIA_VIDEO] : [p.READ_MEDIA_IMAGES];
   if ((await Promise.all(permissions.map(permission => PermissionsAndroid.check(permission)))).every(Boolean)) return;
@@ -180,7 +176,7 @@ function AlbumCover({uri}: {uri?: string}) {
     if (uri) backup?.albumCover(uri).then(value => { if (current) setImage(value); }).catch(() => undefined);
     return () => { current = false; };
   }, [uri]);
-  return image ? <Image source={{uri: image}} style={styles.albumCover}/> : <Tile glyph="▣"/>;
+  return image ? <Image source={{uri: image}} style={styles.albumCover}/> : <Tile icon={Images}/>;
 }
 
 function AlbumPicker({videos, initial, save, back}: {videos: boolean; initial: string[] | null; save: (ids: string[] | null) => void; back: () => void}) {
@@ -257,7 +253,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const add = () => {
-    setDraft({id: 'new', config: {target: `相册/${deviceName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/[. ]+$/, '') || 'Android'}`, album: null, includeVideos: false, wifiOnly: true, chargingOnly: false, newOnly: true, layout: 'day', enabled: true}});
+    setDraft({id: 'new', config: {target: `相册/${deviceName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/[. ]+$/, '') || 'Android'}`, album: null, includeVideos: false, newOnly: false, layout: 'day', enabled: true}});
   };
   const change = <K extends keyof Config>(key: K, value: Config[K]) => setDraft(current => current && ({...current, config: {...current.config, [key]: value}}));
   const closePicker = useCallback(() => setPicking(false), []);
@@ -274,7 +270,8 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
     await model.start(item.id);
     if (Number(Platform.Version) >= 33) PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => undefined);
   };
-  const confirmRemove = (item: Task) => Alert.alert('删除备份任务？', `将清除「${item.config.target}」的备份进度并移除此任务设置，已备份到电脑的照片和视频仍会保留。`, [
+  const showDialog = useDialog();
+  const confirmRemove = (item: Task) => showDialog('删除备份任务？', `将清除「${item.config.target}」的备份进度并移除此任务设置，已备份到电脑的照片和视频仍会保留。`, [
     {text: '取消', style: 'cancel'},
     {text: '删除任务', style: 'destructive', onPress: () => { run(async () => {
       await api(`/backup/tasks/${encodeURIComponent(item.id)}`, undefined, 'DELETE');
@@ -333,8 +330,6 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
       <View style={styles.toggleGroup}>
         <Toggle label="启用备份" value={draft.config.enabled} set={value => change('enabled', value)}/>
         <Toggle label="包含视频原件" value={draft.config.includeVideos} set={value => change('includeVideos', value)}/>
-        <Toggle label="仅 Wi-Fi" value={draft.config.wifiOnly} set={value => change('wifiOnly', value)}/>
-        <Toggle label="仅充电时" value={draft.config.chargingOnly} set={value => change('chargingOnly', value)}/>
       </View>
       <Text style={styles.label}>时间范围</Text>
       <View style={styles.options}>
@@ -347,7 +342,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
         <Button key={value} label={label} primary={draft.config.layout === value} run={() => change('layout', value as Config['layout'])}/>)}</View>
       <Pressable accessibilityRole="button" accessibilityLabel="选择备份相簿" disabled={busy} onPress={() => setPicking(true)}
         style={({pressed}) => [styles.scopeRow, pressed && styles.dim]}>
-        <Tile glyph="▣"/><View style={styles.cardCopy}><Text style={styles.label}>备份相簿</Text>
+        <Tile icon={Images}/><View style={styles.cardCopy}><Text style={styles.label}>备份相簿</Text>
           <Text style={styles.copy}>{scope ? '已选择 ' + scope.length + ' 个相簿' : '全部相簿'}</Text></View><Chevron/>
       </Pressable>
       {model.active && <Text style={styles.copy}>暂停当前备份后可保存设置。</Text>}
@@ -356,7 +351,8 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
           run={() => run(async () => {
             if ((scope?.length ?? 0) > 1 && !model.supportsMultiAlbum) throw new Error('请更新电脑端 UniSpace 后保存多相簿设置。');
             if (draft.config.enabled) await allowPhotos(draft.config.includeVideos);
-            const {id} = await api<{id: string}>(`/backup/tasks/${draft.id}`, draft.config);
+            // Older hosts still require these two fields in the save request.
+            const {id} = await api<{id: string}>(`/backup/tasks/${draft.id}`, {...draft.config, wifiOnly: false, chargingOnly: false});
             setDraft(null);
             try {
               if (draft.config.enabled) {
@@ -377,12 +373,13 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
         const labels: Record<string, string> = {scanning: scanLabel, running: '正在备份', done: '检查完成', failed: '部分项目待重试', waiting: '等待继续', error: '备份中断'};
         return <View key={item.id} style={styles.card}>
           <View style={styles.cardHead}>
-            <Tile glyph="▣"/>
+            <Tile icon={Images}/>
             <View style={styles.cardCopy}><Text accessibilityRole="header" style={styles.heading}>{item.config.target}</Text><Text style={styles.copy}>我的空间</Text></View>
             <Tag label={item.config.enabled ? '已开启' : '已关闭'} dot tone={item.config.enabled ? 'default' : 'warn'}/>
           </View>
           <Text style={styles.copy}>{tally.done} 已备份 · {tally.pending} 待备份 · {tally.failed} 待重试</Text>
-          {local.total !== undefined && item.config.enabled && <Text style={styles.copy}>本次范围读取到 {local.total} 个文件</Text>}
+          <Text style={styles.copy}>备份范围：{item.config.newOnly ? '仅任务创建后新增' : '全部时间'} · {scopeOf(item.config) ? `已选 ${scopeOf(item.config)!.length} 个相簿` : '全部相簿'}</Text>
+          {local.total !== undefined && item.config.enabled && <Text style={styles.copy}>本次符合备份条件 {local.total} 个文件</Text>}
           <Text accessibilityLiveRegion="polite" style={styles.copy}>{item.config.enabled ? local.message || labels[local.status ?? ''] || '等待检查' : '备份已关闭'}{local.status === 'running' && !!local.eta ? ` · 预计约 ${Math.max(1, Math.ceil(local.eta / 60))} 分钟` : ''}</Text>
           <View style={styles.actions}>
             {item.config.enabled && (model.active && model.local.task === item.id ? <Button label="暂停备份" run={() => run(model.pause)} disabled={busy}/> :
@@ -394,7 +391,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
       })}
       <Button label={model.own.length ? '添加备份任务' : '开启相册备份'} primary={!model.own.length} disabled={!online || busy || !backup || model.active} run={add}/>
       {model.items.filter(item => !model.own.includes(item)).map(item => <View key={item.id} style={styles.card}>
-        <View style={styles.cardHead}><Tile glyph="▣"/><View style={styles.cardCopy}><Text style={styles.heading}>{item.deviceName}</Text><Text style={styles.copy}>{item.config.target}</Text></View></View>
+        <View style={styles.cardHead}><Tile icon={Images}/><View style={styles.cardCopy}><Text style={styles.heading}>{item.deviceName}</Text><Text style={styles.copy}>{item.config.target}</Text></View></View>
         <Text style={styles.copy}>{item.done} 已备份 · {item.pending} 待备份 · {item.failed} 待重试</Text>
       </View>)}
     </>}

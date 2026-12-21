@@ -13,7 +13,7 @@
 
 ---
 
-**UniSpace（独角云空间）** 是一个在自己家 Windows 电脑上运行的私有云盘。局域网内，手机 App 可以直接访问电脑上的照片和文件，不经过任何第三方云服务。
+**UniSpace（家庭云空间）** 是一个在自己家 Windows 电脑上运行的私有云盘。局域网内，手机 App 可以直接访问电脑上的照片和文件，不经过任何第三方云服务。
 
 > 🔒 **本地优先** — 文件、相册、备份只保存在自己的电脑，不上传任何云端  
 > 🚀 **局域网直连** — 同 Wi-Fi 下不限速，自动发现即开即用  
@@ -61,9 +61,9 @@
 
 | 端 | 技术 |
 |---|---|
-| 主机端 | **Rust** · **Tauri 2** · SQLite · Windows SMB/WebDAV · 自签 HTTPS |
-| 移动端 | **React Native** · TypeScript · Kotlin Native Modules |
-| UI/UX | 冷雾灰液态玻璃视觉系统，克制专业质感 |
+| 主机端 | **Tauri 2 + Rust** · React 19 · Vite · TypeScript · shadcn/ui · Tailwind CSS 4 · SQLite |
+| 移动端 | **React Native + Expo** · TypeScript · Expo Router · TanStack Query · Zustand · NativeWind · gluestack-ui |
+| 系统集成 | Windows SMB 和签名更新；Android 局域网、相册、传输和 APK 安装桥接 |
 
 ## 目录结构
 
@@ -75,17 +75,13 @@ unispace/
 │   │   │   ├── src/          # Rust 后端（服务、配对、协议、传输）
 │   │   │   ├── icons/        # 桌面端图标
 │   │   │   └── tauri.conf.json
-│   │   ├── ui/               # 主机端 Web UI
+│   │   ├── src/              # React 页面、组件和主机 IPC 调用
 │   │   └── package.json
-│   └── mobile/               # React Native 移动端
-│       ├── android/          # Android 原生桥接模块
-│       ├── ios/              # iOS 工程
-│       ├── App.tsx           # 应用主容器
-│       ├── Home.tsx          # 首页
-│       ├── Files.tsx         # 文件浏览
-│       ├── Backup.tsx        # 相册备份
-│       ├── Transfers.tsx     # 传输中心
-│       └── Theme.tsx         # 视觉系统
+│   └── mobile/               # React Native + Expo 移动端
+│       ├── android/          # Android 原生系统桥接和签名构建
+│       ├── app/              # Expo Router 路由
+│       ├── ui/               # gluestack-ui 控件和应用内弹窗
+│       └── *.tsx             # 主机连接、文件、备份和传输界面
 └── AGENTS.md                 # AI 开发代理指南
 ```
 
@@ -95,21 +91,21 @@ unispace/
 
 ```bash
 cd apps/desktop
-npm install
-npm run dev              # Tauri 开发模式
+npm ci
+npm run dev
 ```
 
-需要 Rust 工具链（`apps/desktop/rust-toolchain.toml` 指定）和 Node ≥ 20。
+需要 Node.js 22.12 或更新版本、Windows WebView2 和 Rust（工具链见 `apps/desktop/rust-toolchain.toml`）。`npm run build` 构建 Windows 安装包；正式自动更新还需要发布流程配置签名密钥。
 
 ### 移动端（Android）
 
 ```bash
 cd apps/mobile
-npm install
-npx react-native run-android
+npm ci
+npm run android
 ```
 
-Android SDK 要求 API 34+，AndroidX。
+需要 JDK 17、Android SDK 36 和已连接的设备或模拟器。局域网、传输和备份依赖自有 Android 桥接，请使用 Expo 开发构建，而非 Expo Go。业务页面和确认弹窗由 React 组件渲染；目录或文件选择、系统权限和安装更新仍交由操作系统处理。
 
 ## 协议与端口
 
@@ -124,8 +120,8 @@ Android SDK 要求 API 34+，AndroidX。
 
 | 版本 | 说明 |
 |---|---|
-| 0.1.0 | 品牌名由 HomeVault 更名为 **UniSpace 独角云空间**；统一全端图标、配置、UI 文案 |
+| 0.1.0 | 品牌名由 HomeVault 更名为 **UniSpace 家庭云空间**；统一全端图标、配置、UI 文案 |
 
 ---
 
-© 2026 UniSpace · 独角云空间
+© 2026 UniSpace · 家庭云空间

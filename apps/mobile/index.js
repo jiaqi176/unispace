@@ -1,15 +1,9 @@
-/**
- * @format
- */
-
-import { AppRegistry } from 'react-native';
-import App from './App';
-import { name as appName } from './app.json';
-
-AppRegistry.registerComponent(appName, () => App);
+import {initTelemetry} from './Telemetry';
 
 try {
-  require('./Telemetry').initTelemetry();
+  initTelemetry();
 } catch {
   // Monitoring is optional and must not stop the application from starting.
 }
+
+require('expo-router/entry');

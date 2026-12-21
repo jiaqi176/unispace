@@ -180,6 +180,26 @@ pub fn set_dav_enabled(settings: &crate::store::Settings, enabled: bool) -> Resu
     set_value(&conn, "dav_enabled", if enabled { "1" } else { "0" })
 }
 
+#[cfg(windows)]
+fn current_user() -> Option<String> {
+    use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
+    let mut buffer = [0u16; 320];
+    let mut size: u32 = buffer.len() as u32;
+    let result = unsafe { GetUserNameW(buffer.as_mut_ptr(), &mut size) };
+    if result == 0 {
+        return None;
+    }
+    buffer
+        .split(|unit| *unit == 0)
+        .next()
+        .map(|chars| String::from_utf16_lossy(chars))
+}
+
+#[cfg(not(windows))]
+fn current_user() -> Option<String> {
+    None
+}
+
 pub fn smb_supported() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SUPPORTED.get_or_init(|| {
@@ -202,20 +222,32 @@ pub fn set_smb_enabled(settings: &crate::store::Settings, enabled: bool) -> Resu
     fs::create_dir_all(&shared).map_err(|_| "无法创建共享空间目录。".to_string())?;
     let share = "Unispace";
     let result = if enabled {
-        let grant = format!("{}=FULL", settings.username);
-        run_net(&[
-            "share",
-            &format!("{share}={}", shared.display()),
-            &format!("/GRANT:{grant}"),
-        ])
-        .or_else(|_| {
-            run_net(&[
-                "share",
-                &format!("{share}={}", shared.display()),
-                "/GRANT:Everyone,READ",
-            ])
-        })
-        .map_err(|text| friendly_smb_error(&text))
+        let path = share_path_for_net(&shared);
+        let attempts: [Vec<String>; 3] = [
+            current_user().map(|user| vec!["share".to_string(), format!("{share}={path}"), format!("/GRANT:{user}=FULL")]).unwrap_or_default(),
+            vec!["share".to_string(), format!("{share}={path}"), "/GRANT:Everyone,READ".to_string()],
+            vec!["share".to_string(), format!("{share}={path}")],
+        ];
+        let mut last = String::from("系统 SMB 共享配置失败。");
+        let mut configured = false;
+        for attempt in attempts {
+            if attempt.is_empty() {
+                continue;
+            }
+            let args: Vec<&str> = attempt.iter().map(String::as_str).collect();
+            match run_net(&args) {
+                Ok(()) => {
+                    configured = true;
+                    break;
+                }
+                Err(text) => last = text,
+            }
+        }
+        if configured {
+            Ok(())
+        } else {
+            Err(friendly_smb_error(&last))
+        }
     } else {
         run_net(&["share", share, "/delete"]).or_else(|text| {
             if is_missing_share_error(&text) {
@@ -248,6 +280,17 @@ pub fn set_smb_enabled(settings: &crate::store::Settings, enabled: bool) -> Resu
         smb_message: message,
         https_enabled: get_value(&conn, "https_enabled").as_deref() == Some("1"),
     })
+}
+
+fn share_path_for_net(shared: &Path) -> String {
+    let text = shared.to_string_lossy().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text
+    }
 }
 
 fn run_net(args: &[&str]) -> Result<(), String> {
@@ -299,8 +342,10 @@ fn friendly_smb_error(text: &str) -> String {
         || lower.contains("同名")
     {
         "系统中已存在同名 SMB 共享，请先在 Windows 中移除后重试。".into()
+    } else if lower.contains("系统错误 67") || lower.contains("system error 67") || lower.contains("网络名") || lower.contains("network name") {
+        format!("系统 SMB 共享配置失败：共享路径无效或文件共享服务未启用。{text}")
     } else {
-        "系统 SMB 共享配置失败，请确认以管理员身份运行 UniSpace 且系统已启用文件共享服务。".into()
+        format!("系统 SMB 共享配置失败，请确认以管理员身份运行 UniSpace 且系统已启用文件共享服务。{text}")
     }
 }
 
@@ -383,7 +428,7 @@ fn authenticate(settings: &crate::store::Settings, headers: &HeaderMap) -> Optio
     })
 }
 
-fn file_error_response(error: FileError) -> Response {
+pub(crate) fn file_error_response(error: FileError) -> Response {
     let status = error.status();
     let code = error.code();
     let message = error.message();
@@ -457,7 +502,7 @@ fn http_date(modified: Option<SystemTime>) -> String {
     )
 }
 
-fn content_type(path: &Path) -> &'static str {
+pub(crate) fn content_type(path: &Path) -> &'static str {
     match path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1307,6 +1352,12 @@ mod tests {
         assert!(friendly_smb_error("发生系统错误 2114。\r\n没有启动服务器服务。").contains("配置失败"));
         assert!(friendly_smb_error("The share name already exists.").contains("同名"));
         assert!(!friendly_smb_error("net share Unispace /delete").contains("sharename"));
+        assert!(friendly_smb_error("发生系统错误 67。\r\n找不到网络名称。").contains("共享路径无效"));
+        assert!(friendly_smb_error("发生系统错误 67。\r\n找不到网络名称。").contains("找不到网络名称"));
+        assert!(friendly_smb_error("System error 67 has occurred.").contains("共享路径无效"));
+        assert_eq!(share_path_for_net(std::path::Path::new(r"\\?\C:\Users\me")), r"C:\Users\me");
+        assert_eq!(share_path_for_net(std::path::Path::new(r"\\?\UNC\server\share")), r"\\server\share");
+        assert_eq!(share_path_for_net(std::path::Path::new("D:/data")), "D:/data");
         assert!(is_missing_share_error("发生系统错误 2。\r\n系统找不到指定的文件。"));
         assert!(is_missing_share_error("The name specified is not recognized."));
         assert!(!is_missing_share_error("拒绝访问。"));

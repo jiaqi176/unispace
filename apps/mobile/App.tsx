@@ -1,3 +1,4 @@
+import Albums from './Albums';
 import Backup, {pauseBackup, useBackup} from './Backup';
 import HomeScreen from './Home';
 import type {CategoryKind, HomeFileTarget} from './Home';
@@ -7,9 +8,17 @@ import Transfers, {pickUploads, queueTransfer} from './Transfers';
 import {UpdateBanner, useAppUpdate} from './Update';
 import {reportError} from './Telemetry';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Alert, AppState, Modal, NativeModules, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
+import {AppState, NativeModules, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Pressable} from './ui/Controls';
+import {Entrance, MotionModal, MotionProvider} from './ui/Motion';
+import {CloudPhotoPreview} from './ui/PhotoPreview';
+import {DialogProvider, useDialog} from './ui/Dialog';
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {useStore} from 'zustand';
+import {createStore} from 'zustand/vanilla';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Ambient, Chevron, Mark, Notice, NoticeText, Tag, TabIcon, Tile, cardShadow, colors, glassShadow} from './Theme';
+import {MonitorSmartphone, Server} from 'lucide-react-native';
 
 type Host = {id:string; name:string; host:string; port:number};
 type Session = {computer:Host; token:string; username:string};
@@ -18,7 +27,7 @@ type ServerInfo = {serverId:string; name?:string; host?:string; port?:number; ht
 type NetInfo = {ssid?:string; localIp?:string; prefixLength?:number; wifi?:boolean};
 type NetProbe = {reachable:boolean; latencyMs:number; error?:string; sameSubnet?:boolean; localIp?:string; ssid?:string};
 type DiagData = {info?:ServerInfo; net?:NetInfo|null; probe?:NetProbe|null; trusted?:string|null; discovered?:Host[]; error?:string};
-type Tab = 'home' | 'files' | 'transfers' | 'mine';
+export type Tab = 'home' | 'files' | 'transfers' | 'mine';
 const lan = NativeModules.UnispaceLan as {
   discover():Promise<Host[]>; resolveHost(host:string):Promise<string>; deviceName():Promise<string>; appVersion?():Promise<string>;
   recall():Promise<string|null>; remember(value:string):Promise<void>; forget():Promise<boolean>;
@@ -70,14 +79,37 @@ function Action({label, onPress, secondary, disabled}:{label:string;onPress:()=>
   return <Pressable accessibilityRole="button" accessibilityState={{disabled:!!disabled}} disabled={disabled} onPress={onPress} style={({pressed})=>[styles.action,secondary?styles.secondary:styles.primaryAction,(pressed||disabled)&&styles.dim]}><Text style={secondary?styles.secondaryText:styles.actionText}>{label}</Text></Pressable>;
 }
 
-function Home() {
+type WorkspaceState = {
+  session: Session | null;
+  online: boolean;
+  filesIntent: FilesIntent;
+};
+const makeWorkspace = () => createStore<WorkspaceState>(() => ({
+  session: null, online: false, filesIntent: {type: 'browse', token: 0},
+}));
+type Navigation = {tab: Tab; backupOpen: boolean; albumOpen?: boolean; navigate: (tab: Tab, backupOpen?: boolean) => void; setBackupOpen: (open: boolean) => void; setAlbumOpen?: (open: boolean) => void};
+
+export function Workspace({navigation}: {navigation?: Navigation}) {
+  const showDialog = useDialog();
+  const [store] = useState(makeWorkspace);
+  const {session, online, filesIntent} = useStore(store);
+  const setSession = useCallback((value: Session | null) => store.setState({session: value}), [store]);
+  const setOnline = useCallback((value: boolean) => store.setState({online: value}), [store]);
+  const setFilesIntent = (value: FilesIntent) => store.setState({filesIntent: value});
   const [hosts,setHosts] = useState<Host[]>([]);
   const [selected,setSelected] = useState<Host|null>(null);
-  const [session,setSession] = useState<Session|null>(null);
-  const [online,setOnline] = useState(false);
-  const [tab,setTab] = useState<Tab>('home');
-  const [backupOpen,setBackupOpen] = useState(false);
-  const [filesIntent,setFilesIntent] = useState<FilesIntent>({type:'browse',token:0});
+  const [localTab,setLocalTab] = useState<Tab>('home');
+  const [localBackupOpen,setLocalBackupOpen] = useState(false);
+  const [localAlbumOpen,setLocalAlbumOpen] = useState(false);
+  const {tab, backupOpen} = navigation ?? {tab: localTab, backupOpen: localBackupOpen};
+  const albumOpen = navigation?.albumOpen ?? localAlbumOpen;
+  const setAlbumOpen = navigation?.setAlbumOpen ?? setLocalAlbumOpen;
+  const routeNavigate = navigation?.navigate;
+  const navigate = useCallback((next: Tab, open = false) => {
+    if (routeNavigate) routeNavigate(next, open);
+    else { setLocalTab(next); setLocalBackupOpen(open); }
+  }, [routeNavigate]);
+  const setBackupOpen = navigation?.setBackupOpen ?? setLocalBackupOpen;
   const [deviceName,setDeviceName] = useState('Android');
   const [appVersion,setAppVersion] = useState('');
   const [serverVersion,setServerVersion] = useState('');
@@ -94,6 +126,7 @@ function Home() {
   const [pairProgress,setPairProgress] = useState('');
   const [savingPair,setSavingPair] = useState(false);
   const [message,setMessage] = useState('');
+  const [homePhoto,setHomePhoto] = useState<{file:HomeFileTarget; session:Session} | null>(null);
   const scanInFlight = useRef<Promise<Host[]>|null>(null);
   const activePair = useRef(0);
   const pairingInFlight = useRef(false);
@@ -105,12 +138,11 @@ function Home() {
     remembered.current = null;
     setSession(null);
     setOnline(false);
-    setTab('home');
-    setBackupOpen(false);
+    navigate('home');
     setSelected(target);
     setMessage('电脑已撤销或更新这部手机的信任。请重新配对。');
     return lan.forget().catch(()=>undefined);
-  },[]);
+  },[navigate,setOnline,setSession]);
 
   const scan = useCallback(async () => {
     if (scanInFlight.current) return scanInFlight.current;
@@ -127,7 +159,7 @@ function Home() {
     const fingerprint = info.httpsFingerprint;
     const port = info.httpsPort ?? target.port + 2;
     return new Promise<boolean>(resolve => {
-      Alert.alert(saved ? 'HTTPS 证书指纹已变化' : '确认电脑证书指纹',
+      showDialog(saved ? 'HTTPS 证书指纹已变化' : '确认电脑证书指纹',
         `请核对与电脑端「对外服务」显示的 SHA-256 指纹一致：\n\n${fingerprint}`,
         [
           {text:'取消', style:'cancel', onPress:()=>resolve(false)},
@@ -135,10 +167,9 @@ function Home() {
             const verify = lan.trustCertificate ? lan.trustCertificate(target.id, target.host, port, fingerprint) : Promise.resolve('');
             verify.then(()=>resolve(true)).catch(error=>{setMessage(error instanceof Error ? error.message : '证书指纹校验失败。'); resolve(false);});
           }},
-        ],
-        {cancelable:false});
+        ]);
     });
-  },[]);
+  },[showDialog]);
 
   const connect = useCallback(async (known:Session, target:Host, reconnect = false) => {
     try {
@@ -266,7 +297,7 @@ function Home() {
       try { await lan.remember(JSON.stringify(trusted)); }
       catch { throw new RequestError('PAIR_SAVE_FAILED','无法在手机上保存连接。请重试。'); }
       if (operation!==activePair.current) return;
-      remembered.current=trusted; setSession(trusted); setOnline(true); setSelected(null); setCode(''); setTab('home'); setBackupOpen(false); setMessage('');
+      remembered.current=trusted; setSession(trusted); setOnline(true); setSelected(null); setCode(''); navigate('home'); setMessage('');
     } catch(error) {
       if (operation===activePair.current) {
         const errorCode = error instanceof RequestError ? error.code : 'PAIR_FAILED';
@@ -311,7 +342,7 @@ function Home() {
     const info = diagData?.info;
     if (!session || !info?.httpsFingerprint) return;
     const fingerprint = info.httpsFingerprint;
-    Alert.alert('确认电脑证书指纹', `请核对与电脑端「对外服务」显示的 SHA-256 指纹一致：\n\n${fingerprint}`, [
+    showDialog('确认电脑证书指纹', `请核对与电脑端「对外服务」显示的 SHA-256 指纹一致：\n\n${fingerprint}`, [
       {text:'取消', style:'cancel'},
       {text:'确认信任', onPress:()=>{
         const port = info.httpsPort ?? session.computer.port + 2;
@@ -371,13 +402,12 @@ function Home() {
     const trusted=remembered.current;
     remembered.current=null;
     if (trusted) await pauseBackup(trusted)?.catch(()=>undefined);
-    setBackupOpen(false);
-    setTab('home');
+    navigate('home');
     if (trusted && online) await request(trusted.computer,'/auth/logout',{method:'POST',headers:{Authorization:`Bearer ${trusted.token}`}}).catch(()=>undefined);
     await lan.forget(); setOnline(false);setSession(null);setSelected(null);setMessage('');
     scan();
   };
-  const confirmForget = () => Alert.alert('解除此手机的配对？', '解除后需要重新在电脑上确认才能访问家庭云盘，电脑上的文件不会删除。', [
+  const confirmForget = () => showDialog('解除此手机的配对？', '解除后需要重新在电脑上确认才能访问家庭云盘，电脑上的文件不会删除。', [
     {text: '取消', style: 'cancel'},
     {text: '解除配对', style: 'destructive', onPress: () => forget().catch(() => setMessage('无法解除配对，请重试。'))},
   ]);
@@ -389,23 +419,20 @@ function Home() {
   };
 
   if (session && !selected) {
-    const openTab = (next: Tab) => {
-      setBackupOpen(false);
-      setTab(next);
-    };
+    const openTab = (next: Tab) => navigate(next);
     const openAllFiles = () => {
       setFilesIntent({type: 'browse', token: Date.now()});
       openTab('files');
     };
     const openCategory = (kind: CategoryKind) => {
-      setBackupOpen(false);
+      if (kind === 'image') { setAlbumOpen(true); return; }
       setFilesIntent({type: 'category', kind, token: Date.now()});
-      setTab('files');
+      openTab('files');
     };
     const openFile = (file: HomeFileTarget) => {
-      setBackupOpen(false);
+      if (file.kind === 'image') { setHomePhoto({file, session}); return; }
       setFilesIntent({type: 'open', ...file, token: Date.now()});
-      setTab('files');
+      openTab('files');
     };
     const openBackup = () => setBackupOpen(true);
     const tabs = [['home', '首页'], ['files', '文件'], ['transfers', '传输'], ['mine', '我的']] as const;
@@ -419,21 +446,27 @@ function Home() {
     return <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.ambient}/>
       <Ambient/>
+      {homePhoto?.session === session && tab === 'home' && !backupOpen && !albumOpen &&
+        <CloudPhotoPreview target={homePhoto.file} api={filesApi} onClose={() => setHomePhoto(null)}
+          download={() => queueTransfer(session, {...homePhoto.file, direction:'download'})} onDownloaded={() => openTab('transfers')}/>}
       <View style={styles.workspaceBody}>
-        {backupOpen && <Backup api={filesApi} model={backup} online={online} deviceName={deviceName} back={()=>setBackupOpen(false)}/>}
-        <View style={[styles.workspaceBody, (backupOpen || tab !== 'files' || !online) && styles.hidden]}>
-          <Files key={session.token} api={filesApi} hostName={session.computer.name} intent={filesIntent} active={!backupOpen && tab === 'files' && online}
+        {backupOpen && <Entrance variant="panel" style={styles.workspaceBody}><Backup api={filesApi} model={backup} online={online} deviceName={deviceName} back={()=>setBackupOpen(false)}/></Entrance>}
+        {albumOpen && <Entrance variant="panel" style={styles.workspaceBody}><Albums api={filesApi} model={backup} online={online} openBackup={()=>{setAlbumOpen(false);setBackupOpen(true);}} back={()=>setAlbumOpen(false)}/></Entrance>}
+        <Entrance variant="tab" visible={!backupOpen && !albumOpen && tab === 'files' && online}
+          style={[styles.workspaceBody, (backupOpen || albumOpen || tab !== 'files' || !online) && styles.hidden]}>
+          <Files key={session.token} api={filesApi} hostName={session.computer.name} intent={filesIntent} active={!backupOpen && !albumOpen && tab === 'files' && online}
             upload={(mountId,path,images)=>pickUploads(session,mountId,path,images)}
             download={(mountId,path,name,size)=>queueTransfer(session,{direction:'download',mountId,path,name,size})}
             showTransfers={()=>openTab('transfers')}/>
-        </View>
-        {!backupOpen && <>
-          {tab === 'home' ? <HomeScreen api={filesApi} hostName={session.computer.name} online={online} backup={backup}
+        </Entrance>
+        {!backupOpen && !albumOpen && (tab !== 'files' || !online) &&
+          <Entrance variant="tab" transition={tab} style={styles.workspaceBody}>
+          {tab === 'home' ? <HomeScreen api={filesApi} connectionId={session.computer.id} hostName={session.computer.name} online={online} backup={backup}
             reconnect={reconnectTrusted} openFiles={openAllFiles} openCategory={openCategory} openFile={openFile} openBackup={openBackup}
             updateBanner={updateBanner}/> : null}
           {tab === 'files' && !online ? <View style={styles.offlineScreen}>
             <View style={styles.phoneHead}><View><Text style={styles.phoneTitle}>文件</Text><Text style={styles.phoneSub}>{session.computer.name} · 离线</Text></View></View>
-            <View style={styles.emptyCard}><Mark glyph="▣"/><Text style={styles.heroTitle}>电脑暂时离线</Text><Text style={styles.copy}>重新连接后即可继续浏览家庭空间。</Text><Action label="重新连接" onPress={reconnectTrusted}/></View>
+            <View style={styles.emptyCard}><Mark icon={Server}/><Text style={styles.heroTitle}>电脑暂时离线</Text><Text style={styles.copy}>重新连接后即可继续浏览家庭空间。</Text><Action label="重新连接" onPress={reconnectTrusted}/></View>
           </View> : null}
           {tab === 'transfers' ? <Transfers session={session}/> : null}
           {tab === 'mine' ? <ScrollView contentContainerStyle={styles.screen}>
@@ -441,7 +474,7 @@ function Home() {
             {message !== '' ? <Notice tone={online?'info':'warn'}><NoticeText tone={online?'info':'warn'}>{message}</NoticeText></Notice> : null}
             <Pressable accessibilityRole={online ? undefined : 'button'} onPress={online ? undefined : reconnectTrusted} style={({pressed})=>[styles.hostCard, !online&&pressed&&styles.rowPressed]}>
               <View style={styles.hostCardHead}>
-                <Tile glyph="▣"/>
+                <Tile icon={MonitorSmartphone}/>
                 <View style={styles.hostCardCopy}><Text style={styles.hostName}>{session.computer.name}</Text><Text style={styles.copy}>{online ? '已连接' : '电脑离线'} · {session.username}</Text></View>
                 <Tag label={online ? '在线' : '离线'} dot tone={online ? 'default' : 'warn'}/>
               </View>
@@ -472,10 +505,10 @@ function Home() {
               <Text style={styles.dangerText}>解除此手机的配对</Text>
             </Pressable>
           </ScrollView> : null}
-        </>}
+        </Entrance>}
       </View>
-      {!backupOpen && <Modal visible={diagnostics} transparent animationType="slide" onRequestClose={()=>setDiagnostics(false)}>
-        <View style={styles.diagOverlay}><ScrollView contentContainerStyle={styles.diagSheet}>
+      {!backupOpen && !albumOpen && <MotionModal visible={diagnostics} transparent onRequestClose={()=>setDiagnostics(false)}>
+        <View style={styles.diagOverlay}><Entrance variant="sheet" visible={diagnostics} style={styles.diagMotion} accessibilityViewIsModal><ScrollView contentContainerStyle={styles.diagSheet}>
           <View style={styles.diagHead}>
             <Text accessibilityRole="header" style={styles.diagTitle}>连接诊断</Text>
             <Pressable accessibilityRole="button" onPress={()=>setDiagnostics(false)} style={styles.diagClose}><Text style={styles.diagCloseText}>关闭</Text></Pressable>
@@ -497,9 +530,9 @@ function Home() {
             {diagData.info.httpsFingerprint ? <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>证书指纹（SHA-256）</Text><Text style={styles.diagFingerprint}>{diagData.info.httpsFingerprint}</Text></View></View> : null}
             {diagData.info.httpsFingerprint ? <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>指纹信任状态</Text><Text style={styles.copy}>{normalizePrint(diagData.trusted) === normalizePrint(diagData.info.httpsFingerprint) ? '已确认并固定此指纹' : diagData.trusted ? '指纹已变化，请重新确认' : '尚未确认'}</Text></View>{normalizePrint(diagData.trusted) === normalizePrint(diagData.info.httpsFingerprint) ? <Tag label="已信任" dot/> : <Action label="核对并信任" onPress={trustDiagnosticCertificate}/>}</View> : null}
           </View> : null}
-        </ScrollView></View>
-      </Modal>}
-      {!backupOpen && <View style={styles.tabWrap}>
+        </ScrollView></Entrance></View>
+      </MotionModal>}
+      {!backupOpen && !albumOpen && <View style={styles.tabWrap}>
         <View style={styles.tabBar} accessibilityRole="tablist">
           {tabs.map(([key,label])=>{
             const active = tab===key;
@@ -519,7 +552,7 @@ function Home() {
       <Text accessibilityRole="header" style={styles.title}>{selected ? '连接电脑' : session && online ? '家庭云盘' : '附近的电脑'}</Text>
       <View style={styles.heroPanel}>
         <View style={styles.heroTop}>
-          <Mark glyph="▣"/>
+          <Mark icon={Server}/>
           <View style={styles.heroCopy}>
             <Text style={styles.heroTitle}>{selected?.name || session?.computer.name || '你的家庭云盘'}</Text>
             <Text style={styles.heroSub}>{selected ? `${selected.host}:${selected.port}` : session && online ? `已连接 · ${session.username}` : '手机和电脑连接同一个 Wi-Fi 即可使用。'}</Text>
@@ -548,14 +581,14 @@ function Home() {
       </View> : session && online ? <View style={styles.group}>
         <View style={styles.panel}>
           <View style={styles.row}><View style={styles.rowMain}><Text style={styles.rowLabel}>这部手机已受信任</Text><Text style={styles.copy}>之后打开 UniSpace 会自动连接。</Text></View><Tag label="已信任" dot/></View>
-          <Pressable accessibilityRole="button" onPress={()=>{setSelected(null);setBackupOpen(true);setTab('home');}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}><View style={styles.rowMain}><Text style={styles.rowLabel}>相册备份</Text><Text style={styles.copy}>管理备份目标与条件</Text></View><Chevron/></Pressable>
-          <Pressable accessibilityRole="button" onPress={()=>{setSelected(null);setBackupOpen(false);setFilesIntent({type:'browse',token:Date.now()});setTab('files');}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}><View style={styles.rowMain}><Text style={styles.rowLabel}>浏览家庭空间</Text><Text style={styles.copy}>查看个人与共享文件</Text></View><Chevron/></Pressable>
-          <Pressable accessibilityRole="button" onPress={()=>{setSelected(null);setBackupOpen(false);setTab('transfers');}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}><View style={styles.rowMain}><Text style={styles.rowLabel}>传输中心</Text><Text style={styles.copy}>查看上传、下载与失败重试</Text></View><Chevron/></Pressable>
+          <Pressable accessibilityRole="button" onPress={()=>{setSelected(null);navigate('home', true);}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}><View style={styles.rowMain}><Text style={styles.rowLabel}>相册备份</Text><Text style={styles.copy}>管理备份目标与条件</Text></View><Chevron/></Pressable>
+          <Pressable accessibilityRole="button" onPress={()=>{setSelected(null);setFilesIntent({type:'browse',token:Date.now()});navigate('files');}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}><View style={styles.rowMain}><Text style={styles.rowLabel}>浏览家庭空间</Text><Text style={styles.copy}>查看个人与共享文件</Text></View><Chevron/></Pressable>
+          <Pressable accessibilityRole="button" onPress={()=>{setSelected(null);navigate('transfers');}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}><View style={styles.rowMain}><Text style={styles.rowLabel}>传输中心</Text><Text style={styles.copy}>查看上传、下载与失败重试</Text></View><Chevron/></Pressable>
         </View>
         <Action label="解除此手机的配对" secondary onPress={confirmForget}/>
       </View> : <View style={styles.group}>
-        {session && <Pressable accessibilityRole="button" style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]} onPress={reconnectTrusted}><Tile glyph="▣"/><View style={styles.rowMain}><Text style={styles.rowLabel}>{session.computer.name}</Text><Text style={styles.copy}>已信任 · 离线，点按连接</Text></View><Chevron/></Pressable>}
-        {hosts.filter(host=>host.id!==session?.computer.id).map(host=><Pressable accessibilityRole="button" key={host.id} onPress={()=>choose(host)} style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]}><Tile glyph="▣"/><View style={styles.rowMain}><Text style={styles.rowLabel}>{host.name}</Text><Text style={styles.copy}>{host.host}:{host.port} · 可配对</Text></View><Chevron/></Pressable>)}
+        {session && <Pressable accessibilityRole="button" style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]} onPress={reconnectTrusted}><Tile icon={MonitorSmartphone}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{session.computer.name}</Text><Text style={styles.copy}>已信任 · 离线，点按连接</Text></View><Chevron/></Pressable>}
+        {hosts.filter(host=>host.id!==session?.computer.id).map(host=><Pressable accessibilityRole="button" key={host.id} onPress={()=>choose(host)} style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]}><Tile icon={MonitorSmartphone}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{host.name}</Text><Text style={styles.copy}>{host.host}:{host.port} · 可配对</Text></View><Chevron/></Pressable>)}
         {searching ? <View style={styles.searchState}><Text style={styles.copy}>正在查找家庭网络中的电脑…</Text></View> : <Action label="重新查找" secondary onPress={()=>resume()}/>}
         {manual ? <View style={styles.panel}>
           <Text style={styles.fieldLabel}>电脑地址</Text>
@@ -566,7 +599,12 @@ function Home() {
     </ScrollView></SafeAreaView>;
 }
 
-export default function App() { return <SafeAreaProvider><Home/></SafeAreaProvider>; }
+export function AppProviders({children}: {children: React.ReactNode}) {
+  const [queryClient] = useState(() => new QueryClient({defaultOptions: {queries: {retry: false}}}));
+  return <QueryClientProvider client={queryClient}><MotionProvider><DialogProvider>{children}</DialogProvider></MotionProvider></QueryClientProvider>;
+}
+
+export default function App() { return <SafeAreaProvider><AppProviders><Workspace/></AppProviders></SafeAreaProvider>; }
 
 const styles=StyleSheet.create({
   safe:{flex:1,backgroundColor:colors.ambient},
@@ -615,10 +653,11 @@ const styles=StyleSheet.create({
   onlineDot:{width:10,height:10,borderRadius:5,backgroundColor:colors.success,marginTop:10},
   offlineDot:{backgroundColor:colors.warning},
   tabWrap:{paddingHorizontal:16,paddingTop:4,paddingBottom:12},
-  tabBar:{flexDirection:'row',alignItems:'center',gap:4,padding:6,borderRadius:32,borderWidth:1,borderColor:'rgba(255,255,255,0.9)',backgroundColor:'rgba(250,250,252,0.96)',...glassShadow},
+  tabBar:{flexDirection:'row',alignItems:'center',gap:4,padding:6,borderRadius:32,borderWidth:1,borderColor:'rgba(255,255,255,0.9)',backgroundColor:colors.glassStrong,...glassShadow},
   tab:{flex:1,minHeight:52,alignItems:'center',justifyContent:'center',gap:3,borderRadius:999},
   activeTab:{backgroundColor:colors.accentSoft,shadowColor:'#2D3748',shadowOpacity:.08,shadowRadius:6,shadowOffset:{width:0,height:1},elevation:1},
   tabText:{fontSize:11,fontWeight:'500',color:colors.ink3},
+  diagMotion:{maxHeight:'100%'},
   diagOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'rgba(38,44,54,0.28)'},
   diagSheet:{backgroundColor:colors.window,paddingHorizontal:18,paddingTop:14,paddingBottom:30,gap:12,borderTopLeftRadius:24,borderTopRightRadius:24,borderWidth:1,borderColor:colors.glassBorder},
   diagHead:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},

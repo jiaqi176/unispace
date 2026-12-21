@@ -1,7 +1,9 @@
 ﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+mod cast;
 mod discovery;
+mod dlna;
 mod exif;
 mod index;
 mod members;
@@ -13,6 +15,7 @@ mod spaces;
 mod store;
 mod telemetry;
 mod transfer;
+mod updater;
 
 use serde::Serialize;
 use service::{Address, Service};
@@ -408,7 +411,7 @@ fn show_main(app: &AppHandle) {
 
 fn update_tray(app: &AppHandle, toggle: &MenuItem<tauri::Wry>) {
     let host = app.state::<Host>();
-    let (status, active, pending) = {
+    let (status, active) = {
         let runtime = host.runtime.lock().unwrap();
         let active = runtime.service.is_some();
         let pending = runtime
@@ -427,18 +430,11 @@ fn update_tray(app: &AppHandle, toggle: &MenuItem<tauri::Wry>) {
         } else {
             "仅本机可访问"
         };
-        (status, active, pending)
+        (status, active)
     };
     if let Some(tray) = app.tray_by_id("host") {
         let _ = tray.set_tooltip(Some(format!("UniSpace · {status}")));
-        let color = if pending {
-            [180, 120, 20]
-        } else if active && status == "服务运行中" {
-            [98, 116, 138]
-        } else {
-            [153, 104, 38]
-        };
-        let _ = tray.set_icon(Some(tray_icon(color)));
+        let _ = tray.set_icon(Some(tray_icon()));
     }
     let _ = toggle.set_text(if active {
         "暂停服务"
@@ -463,22 +459,10 @@ fn tray_notify(app: &AppHandle, seen: &mut HashMap<String, Instant>, kind: &str,
     }
 }
 
-fn tray_icon(color: [u8; 3]) -> tauri::image::Image<'static> {
-    let mut rgba = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32_i32 {
-        for x in 0..32_i32 {
-            let in_tile = (x - 15).pow(2) + (y - 15).pow(2) < 220;
-            let roof = (7..=23).contains(&x) && (y - (7 + (x - 15).abs() / 2)).abs() <= 1;
-            let walls = ((x == 8 || x == 22) && (12..=23).contains(&y))
-                || (y == 23 && (8..=22).contains(&x));
-            if roof || walls {
-                rgba.extend([255, 255, 255, 255]);
-            } else {
-                rgba.extend([color[0], color[1], color[2], if in_tile { 255 } else { 0 }]);
-            }
-        }
-    }
-    tauri::image::Image::new_owned(rgba, 32, 32)
+fn tray_icon() -> tauri::image::Image<'static> {
+    tauri::image::Image::from_app_icon_resource(32).unwrap_or_else(|_| {
+        tauri::image::Image::new_owned(vec![0; 32 * 32 * 4], 32, 32)
+    })
 }
 
 fn prepare_runtime_for_update(app: &AppHandle) -> Result<(), String> {
@@ -510,68 +494,6 @@ fn prepare_runtime_for_update(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn start_update_check(app: AppHandle, manual: bool) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-    use tauri_plugin_updater::UpdaterExt;
-
-    static CHECKING: AtomicBool = AtomicBool::new(false);
-    if CHECKING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        let result: Result<String, String> = async {
-            let configured = app.config().plugins.0.get("updater")
-                .and_then(|config| config["pubkey"].as_str())
-                .is_some_and(|key| !key.trim().is_empty());
-            if !configured {
-                return Err("此安装包未配置自动更新。请从 GitHub Releases 下载正式安装包。".into());
-            }
-            let updater = app.updater_builder().timeout(Duration::from_secs(15)).build()
-                .map_err(|_| "无法初始化更新，请从 GitHub Releases 手动下载。".to_string())?;
-            let Some(mut update) = updater.check().await.map_err(|_| {
-                "无法检查更新。请确认能访问 GitHub，或前往 GitHub Releases 手动下载。".to_string()
-            })? else {
-                return Ok("当前已是最新版本。".into());
-            };
-            let notes: String = update.body.as_deref().unwrap_or("暂无更新说明。")
-                .chars().take(800).collect();
-            let confirm_app = app.clone();
-            let message = format!(
-                "发现新版本 {}。安装时会自动暂停主机服务，应用将退出并重新启动。\n\n{}\n\n请先完成正在进行的文件传输和备份。",
-                update.version, notes
-            );
-            let confirmed = tauri::async_runtime::spawn_blocking(move || {
-                confirm_app.dialog().message(message).title("UniSpace 更新")
-                    .buttons(MessageDialogButtons::OkCancelCustom("下载并安装".into(), "稍后".into()))
-                    .blocking_show()
-            }).await.unwrap_or(false);
-            if !confirmed {
-                return Ok(String::new());
-            }
-            update.timeout = Some(Duration::from_secs(300));
-            let bytes = update.download(|_, _| {}, || {}).await
-                .map_err(|_| "更新下载或签名校验失败，未安装任何内容。请稍后重试。".to_string())?;
-            prepare_runtime_for_update(&app)?;
-            update.install(bytes)
-                .map_err(|_| "无法启动更新安装程序，请前往 GitHub Releases 手动下载。".to_string())?;
-            Ok(String::new())
-        }.await;
-        let message = match result {
-            Ok(message) if manual && !message.is_empty() => Some(message),
-            Err(message) if manual => Some(message),
-            Err(message) if message.starts_with("安装更新前")
-                || message.starts_with("更新下载")
-                || message.starts_with("无法启动") => Some(message),
-            _ => None,
-        };
-        if let Some(message) = message {
-            app.dialog().message(message).title("UniSpace 更新").show(|_| {});
-        }
-        CHECKING.store(false, Ordering::Release);
-    });
-}
-
 fn main() {
     if recovery::run_guard() {
         return;
@@ -582,7 +504,10 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::DesktopUpdater::default())
         .invoke_handler(tauri::generate_handler![
+            updater::check_for_update,
+            updater::install_update,
             snapshot,
             report_ui_log,
             inspect_directory,
@@ -617,7 +542,11 @@ fn main() {
             remove_space,
             list_backup_tasks,
             list_transfer_tasks,
-            control_transfer_task
+            control_transfer_task,
+            dlna::discover_dlna,
+            dlna::discover_cast_devices,
+            dlna::dlna_control,
+            cast_mint
         ])
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;
@@ -670,7 +599,7 @@ fn main() {
             TrayIconBuilder::with_id("host")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .icon(tray_icon([98, 116, 138]))
+                .icon(tray_icon())
                 .on_tray_icon_event(|tray, event| {
                     if matches!(
                         event,
@@ -695,7 +624,7 @@ fn main() {
                             let _ = toggle_service(app).await;
                         });
                     }
-                    "check_updates" => start_update_check(app.clone(), true),
+                    "check_updates" => updater::request_check(app),
                     "quit" => {
                         app.state::<Host>().runtime.lock().unwrap().stop();
                         app.exit(0);
@@ -809,7 +738,6 @@ fn main() {
                 show_main(app.handle());
             }
             recovery::arm();
-            start_update_check(app.handle().clone(), false);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -924,6 +852,21 @@ async fn file_action(app: AppHandle, action: String, input: serde_json::Value) -
     tauri::async_runtime::spawn_blocking(move || {
         local_spaces(&app.state::<Host>())?.file_action(&action, input).map_err(|error| error.message())
     }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn cast_mint(host: State<'_, Host>, mount_id: String, path: String) -> Result<String, String> {
+    let runtime = host.runtime.lock().unwrap();
+    let pairing = runtime
+        .pairing
+        .clone()
+        .ok_or("请先完成主机配置。")?;
+    let port = runtime
+        .service
+        .as_ref()
+        .map(|service| service.port)
+        .unwrap_or(service::FIRST_PORT);
+    cast::mint(&pairing, port, &mount_id, &path)
 }
 
 #[tauri::command]

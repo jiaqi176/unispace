@@ -3,18 +3,37 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "android": "react-native run-android",
-    "ios": "react-native run-ios",
+    "android": "expo run:android",
+    "android:apk": "node scripts/build-android-apk.cjs",
+    "ios": "expo run:ios",
     "lint": "eslint .",
-    "start": "react-native start",
-    "test": "jest"
+    "start": "expo start",
+    "test": "jest",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@expo/metro-runtime": "~6.1.2",
+    "@gluestack-ui/pressable": "^0.1.23",
     "@react-native/new-app-screen": "0.81.6",
     "@sentry/react-native": "8.40.1",
+    "@tanstack/react-query": "^5.108.8",
+    "expo": "~54.0.38",
+    "expo-constants": "~18.0.14",
+    "expo-linking": "~8.0.12",
+    "expo-router": "~6.0.24",
+    "expo-status-bar": "~3.0.9",
+    "lucide-react-native": "^0.544.0",
+    "nativewind": "~4.2.0",
     "react": "19.1.4",
+    "react-dom": "^19.1.4",
     "react-native": "0.81.6",
-    "react-native-safe-area-context": "^5.5.2"
+    "react-native-reanimated": "~4.1.1",
+    "react-native-safe-area-context": "~5.6.0",
+    "react-native-screens": "~4.16.0",
+    "react-native-web": "^0.21.4",
+    "react-native-worklets": "^0.5.1",
+    "tailwindcss": "~3.4.17",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
@@ -38,5 +57,6 @@
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "main": "index.js"
 }

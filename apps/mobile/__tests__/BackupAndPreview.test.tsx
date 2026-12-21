@@ -2,8 +2,17 @@ import React from 'react';
 import {AppState, NativeModules, PermissionsAndroid, Text} from 'react-native';
 import {act, create} from 'react-test-renderer';
 import type {ReactTestRenderer} from 'react-test-renderer';
-import Backup, {useBackup} from '../Backup';
-import Files from '../Files';
+import BackupScreen, {useBackup} from '../Backup';
+import FilesScreen from '../Files';
+import {DialogProvider} from '../ui/Dialog';
+
+function Backup(props: React.ComponentProps<typeof BackupScreen>) {
+  return <DialogProvider><BackupScreen {...props}/></DialogProvider>;
+}
+
+function Files(props: React.ComponentProps<typeof FilesScreen>) {
+  return <DialogProvider><FilesScreen {...props}/></DialogProvider>;
+}
 
 jest.mock('../Telemetry', () => ({reportLog: jest.fn()}));
 jest.mock('react-native/Libraries/BatchedBridge/NativeModules', () => ({
@@ -49,6 +58,8 @@ test('saves two specific albums from the default all-albums selection', async ()
   try {
     await act(async () => { app = create(<Screen/>); });
     await act(async () => press(app, '开启相册备份'));
+    expect(texts(app)).not.toMatch(/仅 Wi-Fi|仅充电时/);
+    expect(texts(app)).toMatch(/启用备份 开.*包含视频原件 关/);
     await act(async () => press(app, '全部相簿'));
     expect(texts(app)).toContain('12 个文件');
     await act(async () => press(app, '下载'));
@@ -57,7 +68,7 @@ test('saves two specific albums from the default all-albums selection', async ()
     await act(async () => press(app, '全部时间'));
     await act(async () => press(app, '授权并开始备份'));
     expect(api).toHaveBeenCalledWith('/backup/tasks/new', expect.objectContaining({
-      album: 'primary:1', albums: ['primary:1', 'primary:2'], newOnly: false,
+      album: 'primary:1', albums: ['primary:1', 'primary:2'], newOnly: false, wifiOnly: false, chargingOnly: false,
     }));
   } finally {
     await act(async () => app?.unmount());

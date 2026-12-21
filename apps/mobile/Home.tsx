@@ -1,7 +1,9 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Pressable, RefreshControl, ScrollView, StyleSheet, Text, View} from 'react-native';
+import React, {useState} from 'react';
+import {RefreshControl, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {useQuery} from '@tanstack/react-query';
+import {Pressable} from './ui/Controls';
 import type {useBackup} from './Backup';
-import {Chevron, Tag, TabIcon, Tile, cardShadow, colors} from './Theme';
+import {CategoryIcon, Chevron, Tag, TabIcon, Tile, cardShadow, colors, kindIcon} from './Theme';
 
 export type CategoryKind = 'image' | 'video' | 'doc' | 'audio' | 'archive' | 'other';
 export type RecentFile = {
@@ -16,19 +18,18 @@ export type RecentFile = {
 };
 export type HomeFileTarget = {mountId: string; path: string; name: string; kind: string; size: number; mtime: number};
 
-export const categories: Array<{kind: CategoryKind; label: string; glyph: string}> = [
-  {kind: 'image', label: '相册', glyph: '▣'},
-  {kind: 'video', label: '视频', glyph: '▶'},
-  {kind: 'doc', label: '文档', glyph: '▥'},
-  {kind: 'audio', label: '音频', glyph: '♪'},
-  {kind: 'archive', label: '压缩包', glyph: '▤'},
-  {kind: 'other', label: '其他', glyph: '◇'},
+export const categories: Array<{kind: CategoryKind; label: string}> = [
+  {kind: 'image', label: '相册'},
+  {kind: 'video', label: '视频'},
+  {kind: 'doc', label: '文档'},
+  {kind: 'audio', label: '音频'},
+  {kind: 'archive', label: '压缩包'},
+  {kind: 'other', label: '其他'},
 ];
 
 const kindLabels: Record<string, string> = {image: '相册', video: '视频', doc: '文档', audio: '音频', archive: '压缩包', other: '文件', dir: '文件夹'};
 export const categoryLabel = (kind: CategoryKind) => categories.find(item => item.kind === kind)?.label ?? '文件';
 
-const glyphFor = (kind: string) => kind === 'image' ? '▣' : kind === 'video' ? '▶' : kind === 'doc' ? '▥' : kind === 'audio' ? '♪' : kind === 'archive' ? '▤' : '◇';
 const sizeLabel = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
 const timeLabel = (stamp: number) => {
   if (!stamp) return '';
@@ -58,7 +59,8 @@ function EmptyArt() {
   </View>;
 }
 
-export default function Home({api, hostName, online, backup, reconnect, openFiles, openCategory, openFile, openBackup, updateBanner}: {
+export default function Home({api, connectionId, hostName, online, backup, reconnect, openFiles, openCategory, openFile, openBackup, updateBanner}: {
+  connectionId: string;
   api: <T,>(path: string, body?: object) => Promise<T>;
   hostName: string;
   online: boolean;
@@ -71,49 +73,37 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
   updateBanner?: React.ReactNode;
 }) {
   const [mode, setMode] = useState<'viewed' | 'saved'>('viewed');
-  const [viewed, setViewed] = useState<RecentFile[]>([]);
-  const [saved, setSaved] = useState<RecentFile[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState('');
-  const [diskLow, setDiskLow] = useState<{free: number; total: number} | null>(null);
-  const requestId = useRef(0);
-
-  const load = useCallback(async (manual = false) => {
-    const id = ++requestId.current;
-    if (!online) {
-      setViewed([]); setSaved([]); setError(''); setDiskLow(null); setLoading(false); setRefreshing(false); setLoaded(true);
-      return;
-    }
-    if (manual) setRefreshing(true); else setLoading(true);
-    try {
+  const recentQuery = useQuery({
+    queryKey: ['home-recent', connectionId],
+    enabled: online,
+    gcTime: 0,
+    queryFn: async () => {
       const [views, recent, info] = await Promise.all([
         api<{items?: RecentFile[]}>('/fs/recent-views?limit=6'),
         api<{items?: RecentFile[]}>('/fs/recent?mountId=personal&limit=6'),
         api<{disks?: Array<{free?: number; total?: number}>}>('/system/info').catch((): {disks?: Array<{free?: number; total?: number}>} => ({disks: []})),
       ]);
-      if (requestId.current !== id) return;
-      setViewed(Array.isArray(views?.items) ? views.items : []);
-      setSaved(Array.isArray(recent?.items) ? recent.items : []);
       const disk = Array.isArray(info?.disks) ? info.disks.find(item => (item?.total ?? 0) > 0) : undefined;
-      setDiskLow(disk && disk.total && disk.free !== undefined && disk.free / disk.total < 0.1 ? {free: disk.free, total: disk.total} : null);
-      setError('');
-    } catch (reason) {
-      if (requestId.current !== id) return;
-      setViewed([]); setSaved([]); setDiskLow(null);
-      const message = reason instanceof Error ? reason.message : '';
-      setError(/[\u4e00-\u9fa5]/.test(message) ? message : '暂时无法读取最近记录，请检查连接后重试。');
-    } finally {
-      if (requestId.current === id) { setLoading(false); setRefreshing(false); setLoaded(true); }
-    }
-  }, [api, online]);
-
-  useEffect(() => { load(); }, [load]);
-
+      return {
+        viewed: Array.isArray(views?.items) ? views.items : [],
+        saved: Array.isArray(recent?.items) ? recent.items : [],
+        diskLow: disk && disk.total && disk.free !== undefined && disk.free / disk.total < 0.1 ? {free: disk.free, total: disk.total} : null,
+      };
+    },
+  });
+  const {viewed = [], saved = [], diskLow = null} = online && !recentQuery.isError ? recentQuery.data ?? {} : {};
+  const errorMessage = recentQuery.error?.message ?? '';
+  const error = online && recentQuery.isError
+    ? /[\u4e00-\u9fa5]/.test(errorMessage) ? errorMessage : '暂时无法读取最近记录，请检查连接后重试。'
+    : '';
+  const load = () => { if (online) return recentQuery.refetch(); };
   const refresh = () => {
     backup.refresh().catch(() => undefined);
-    load(true);
+    if (online) {
+      setRefreshing(true);
+      recentQuery.refetch().finally(() => setRefreshing(false));
+    }
   };
 
   const own = backup.own;
@@ -154,23 +144,21 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
     <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} colors={[colors.accent]} progressBackgroundColor={colors.cardStrong}/>
   }>
     <View style={styles.head}>
-      <View style={styles.headCopy}>
-        <Text style={styles.kicker}>UniSpace</Text>
-        <Text accessibilityRole="header" style={styles.title}>家庭云盘</Text>
-        <Text style={styles.sub}>{`${hostName} · ${online ? '已连接' : '离线'}`}</Text>
-      </View>
-      <Tag label={online ? '在线' : '离线'} dot tone={online ? 'default' : 'warn'}/>
+      <Text accessibilityRole="header" style={styles.title}>家庭云盘</Text>
     </View>
-
-    {!online && <View style={styles.offlineCard}>
-      <View style={styles.offlineCopy}>
-        <Text style={styles.cardTitle}>电脑暂时离线</Text>
-        <Text style={styles.copy}>重新连接后即可查看最近记录和文件分类。</Text>
-      </View>
-      <Pressable accessibilityRole="button" onPress={reconnect} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
-        <Text style={styles.smallButtonText}>重新连接</Text>
-      </Pressable>
-    </View>}
+    <View style={styles.hostCard}>
+      <Tag label={online ? '已连接' : '离线'} dot tone={online ? 'default' : 'warn'}/>
+      <Text style={styles.hostTitle}>{hostName}</Text>
+      {!online && <View style={styles.offlineRow}>
+        <View style={styles.offlineCopy}>
+          <Text style={styles.cardTitle}>电脑暂时离线</Text>
+          <Text style={styles.copy}>重新连接后即可查看最近记录和文件分类。</Text>
+        </View>
+        <Pressable accessibilityRole="button" onPress={reconnect} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
+          <Text style={styles.smallButtonText}>重新连接</Text>
+        </Pressable>
+      </View>}
+    </View>
     {online && diskLow && <View style={styles.diskWarnCard} accessibilityRole="alert">
       <View style={styles.offlineCopy}>
         <Text style={styles.cardTitle}>电脑存储空间不足</Text>
@@ -188,9 +176,9 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
       </View>
       <View style={styles.categoryCard}>
         {categories.map(item =>
-          <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={!online}
-            onPress={() => openCategory(item.kind)} style={({pressed}) => [styles.category, (pressed || !online) && styles.dim]}>
-            <View style={styles.categoryIcon}><Text style={styles.categoryGlyph}>{item.glyph}</Text></View>
+          <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={!online && item.kind !== 'image'}
+            onPress={() => openCategory(item.kind)} style={({pressed}) => [styles.category, (pressed || (!online && item.kind !== 'image')) && styles.dim]}>
+            <View style={styles.categoryIcon}><CategoryIcon kind={item.kind} size={22}/></View>
             <Text style={styles.categoryLabel}>{item.label}</Text>
           </Pressable>)}
       </View>
@@ -236,7 +224,7 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
         <EmptyArt/>
         <Text style={styles.emptyTitle}>电脑离线</Text>
         <Text style={styles.emptyCopy}>重新连接后可查看{mode === 'viewed' ? '最近查看' : '最近保存'}。</Text>
-      </View> : loading && !loaded ? <View style={styles.stateBox}>
+      </View> : recentQuery.isPending ? <View style={styles.stateBox}>
         <Text style={styles.copy}>正在读取…</Text>
       </View> : error ? <View style={styles.stateBox}>
         <Text style={styles.emptyTitle}>暂时无法读取</Text>
@@ -258,7 +246,7 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
           return <Pressable key={`${mountId}:${path}`} accessibilityRole="button"
             onPress={() => openFile({mountId, path, name: item.name, kind: item.kind, size: item.size, mtime: item.mtime})}
             style={({pressed}) => [styles.recentRow, index > 0 && styles.recentDivider, pressed && styles.pressed]}>
-            <Tile glyph={glyphFor(item.kind)}/>
+            <Tile icon={kindIcon(item.kind)}/>
             <View style={styles.recentCopy}>
               <Text numberOfLines={1} style={styles.recentName}>{item.name}</Text>
               <Text numberOfLines={1} style={styles.recentMeta}>{metaFor(item, mode)}</Text>
@@ -272,20 +260,19 @@ export default function Home({api, hostName, online, backup, reconnect, openFile
 }
 
 const styles = StyleSheet.create({
-  screen: {paddingHorizontal: 16, paddingTop: 18, paddingBottom: 28, gap: 14},
-  head: {flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, paddingTop: 4},
-  headCopy: {flex: 1, minWidth: 0, gap: 3},
-  kicker: {color: colors.accent, fontSize: 12.5, fontWeight: '600', letterSpacing: 0.2},
+  screen: {width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 18, paddingBottom: 28, gap: 14},
+  head: {paddingTop: 4, paddingHorizontal: 2},
   title: {fontSize: 28, fontWeight: '600', color: colors.ink, letterSpacing: -0.6},
-  sub: {color: colors.ink2, fontSize: 12.5, marginTop: 1},
+  hostCard: {gap: 8, padding: 16, borderRadius: 22, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
+  hostTitle: {fontSize: 22, fontWeight: '600', color: colors.ink, letterSpacing: -0.4},
+  offlineRow: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10},
   copy: {color: colors.ink2, fontSize: 13.5, lineHeight: 20},
   cardTitle: {fontSize: 15.5, fontWeight: '600', color: colors.ink},
   pressed: {opacity: 0.72},
   dim: {opacity: 0.5},
-  offlineCard: {flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 20, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
-  diskWarnCard: {flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(180,120,20,0.32)', backgroundColor: 'rgba(255,246,228,0.82)', ...cardShadow},
-  offlineCopy: {flex: 1, minWidth: 0, gap: 3},
-  smallButton: {minHeight: 38, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(255,255,255,0.66)'},
+  diskWarnCard: {flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.warningBg},
+  offlineCopy: {flex: 1, minWidth: 140, gap: 3},
+  smallButton: {minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.glassStrong},
   smallButtonText: {color: colors.accent, fontSize: 13.5, fontWeight: '600'},
   section: {gap: 8},
   sectionHead: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 2},
@@ -295,7 +282,6 @@ const styles = StyleSheet.create({
   categoryCard: {flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 12, paddingHorizontal: 8, paddingVertical: 14, borderRadius: 20, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
   category: {flexBasis: '16%', flexGrow: 1, alignItems: 'center', gap: 7, paddingVertical: 2},
   categoryIcon: {width: 46, height: 46, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentSoft},
-  categoryGlyph: {color: colors.accentStrong, fontSize: 20, fontWeight: '500'},
   categoryLabel: {color: colors.ink, fontSize: 12.5, fontWeight: '500'},
   backupCard: {gap: 12, padding: 16, borderRadius: 20, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
   backupTop: {flexDirection: 'row', alignItems: 'center', gap: 12},

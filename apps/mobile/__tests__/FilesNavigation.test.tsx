@@ -2,7 +2,12 @@ import React from 'react';
 import {BackHandler, Text} from 'react-native';
 import {act, create} from 'react-test-renderer';
 import type {ReactTestRenderer} from 'react-test-renderer';
-import Files from '../Files';
+import FilesScreen from '../Files';
+import {DialogProvider} from '../ui/Dialog';
+
+function Files(props: React.ComponentProps<typeof FilesScreen>) {
+  return <DialogProvider><FilesScreen {...props}/></DialogProvider>;
+}
 
 const texts = (app: ReactTestRenderer) => app.root.findAllByType(Text).map(node => [node.props.children].flat().join('')).join(' ');
 function press(app: ReactTestRenderer, label: string) {

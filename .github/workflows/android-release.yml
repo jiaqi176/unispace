@@ -67,7 +67,7 @@ jobs:
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
           VERSION_CODE: ${{ steps.version.outputs.code }}
-        run: bash ./gradlew --no-daemon :app:assembleRelease -Pstandalone "-PreleaseVersionName=$VERSION_NAME" "-PreleaseVersionCode=$VERSION_CODE"
+        run: bash ./gradlew --build-cache :app:assembleRelease -Pstandalone "-PreleaseVersionName=$VERSION_NAME" "-PreleaseVersionCode=$VERSION_CODE"
       - name: Sign and verify APK
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}

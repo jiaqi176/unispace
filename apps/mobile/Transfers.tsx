@@ -1,6 +1,9 @@
 import React, {useEffect, useState} from 'react';
-import {Alert, NativeModules, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {NativeModules, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Pressable} from './ui/Controls';
+import {useDialog} from './ui/Dialog';
 import {Notice, NoticeText, Tag, Tile, cardShadow, colors} from './Theme';
+import {ArrowDownToLine, ArrowUpFromLine} from 'lucide-react-native';
 
 export type TransferInput = {
   direction: 'upload' | 'download';
@@ -76,7 +79,8 @@ export default function Transfers({session}: {session: TransferHost}) {
     } finally {setBusy(false);}
   }
 
-  const confirmCancel = (task: Task) => Alert.alert('取消传输？', task.direction === 'upload' ? '已上传的部分会丢弃，需要重新选择文件上传。' : '已下载的部分会删除，需要重新下载。', [
+  const showDialog = useDialog();
+  const confirmCancel = (task: Task) => showDialog('取消传输？', task.direction === 'upload' ? '已上传的部分会丢弃，需要重新选择文件上传。' : '已下载的部分会删除，需要重新下载。', [
     {text: '继续传输', style: 'cancel'},
     {text: '取消传输', style: 'destructive', onPress: () => control([task], 'cancel')},
   ]);
@@ -112,7 +116,7 @@ export default function Transfers({session}: {session: TransferHost}) {
       const running = task.status === 'running';
       return <View key={task.id} style={styles.card}>
         <View style={styles.cardHead}>
-          <Tile glyph={task.direction === 'upload' ? '↑' : '↓'}/>
+          <Tile icon={task.direction === 'upload' ? ArrowUpFromLine : ArrowDownToLine}/>
           <View style={styles.cardCopy}>
             <Text numberOfLines={2} style={styles.name}>{task.name}</Text>
             <Text style={styles.note}>{task.direction === 'upload' ? '上传到电脑' : '下载到手机'}</Text>

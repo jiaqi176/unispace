@@ -1,3 +1,5 @@
-module.exports = {
-  presets: ['module:@react-native/babel-preset'],
+module.exports = function (api) {
+  if (api.env('test')) return {presets: ['module:@react-native/babel-preset']};
+  const expoPreset = require.resolve('babel-preset-expo', {paths: [require.resolve('expo/package.json')]});
+  return {presets: [[expoPreset, {jsxImportSource: 'nativewind'}], 'nativewind/babel']};
 };

@@ -1,6 +1,9 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Alert, AppState, DeviceEventEmitter, NativeModules, Pressable, StyleSheet, Text, View} from 'react-native';
+import {AppState, DeviceEventEmitter, NativeModules, StyleSheet, Text, View} from 'react-native';
+import {Pressable} from './ui/Controls';
+import {useDialog} from './ui/Dialog';
 import {cardShadow, colors} from './Theme';
+import {ArrowUpFromLine} from 'lucide-react-native';
 
 export type AvailableUpdate = {
   version: string;
@@ -63,6 +66,7 @@ export async function checkForUpdate(): Promise<AvailableUpdate | null> {
 }
 
 export function useAppUpdate() {
+  const showDialog = useDialog();
   const [available, setAvailable] = useState<AvailableUpdate | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -113,7 +117,7 @@ export function useAppUpdate() {
     try {
       const allowed = await updateNative.canInstallPackages();
       if (!allowed) {
-        Alert.alert('需要安装权限', '请允许 UniSpace 安装更新，然后返回应用再点「更新」。', [
+        showDialog('需要安装权限', '请允许 UniSpace 安装更新，然后返回应用再点「更新」。', [
           {text: '取消', style: 'cancel'},
           {text: '去设置', onPress: () => { updateNative.openInstallPermissionSettings().catch(() => undefined); }},
         ]);
@@ -123,13 +127,13 @@ export function useAppUpdate() {
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? String((error as {code?: string}).code) : '';
       if (code === 'INSTALL_PERMISSION') {
-        Alert.alert('需要安装权限', '请允许 UniSpace 安装更新，然后返回应用再点「更新」。', [
+        showDialog('需要安装权限', '请允许 UniSpace 安装更新，然后返回应用再点「更新」。', [
           {text: '取消', style: 'cancel'},
           {text: '去设置', onPress: () => { updateNative.openInstallPermissionSettings().catch(() => undefined); }},
         ]);
       } else {
         const message = error instanceof Error && error.message ? error.message : '下载或安装更新失败，请稍后重试。';
-        Alert.alert('更新失败', message);
+        showDialog('更新失败', message);
       }
     } finally {
       if (mounted.current) {
@@ -137,7 +141,7 @@ export function useAppUpdate() {
         setProgress(null);
       }
     }
-  }, [available, busy]);
+  }, [available, busy, showDialog]);
 
   return {available, busy, progress, dismiss, install, refresh};
 }
@@ -160,7 +164,7 @@ export function UpdateBanner({
     : '更新';
   return (
     <View accessibilityRole="summary" style={styles.banner}>
-      <View style={styles.icon}><Text style={styles.iconGlyph}>↑</Text></View>
+      <View style={styles.icon}><ArrowUpFromLine size={16} color={colors.accent} strokeWidth={1.8}/></View>
       <Text numberOfLines={1} style={styles.copy}>{`UniSpace ${update.version} 已可用`}</Text>
       <Pressable
         accessibilityRole="button"
@@ -204,7 +208,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.accentSoft,
   },
-  iconGlyph: {color: colors.accentStrong, fontSize: 16, fontWeight: '700'},
   copy: {flex: 1, minWidth: 0, color: colors.ink, fontSize: 14, fontWeight: '500'},
   action: {
     minHeight: 32,

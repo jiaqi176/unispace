@@ -246,7 +246,10 @@ impl Service {
                         }),
                     );
                     let api_router = if let Some(pairing) = pairing.clone() {
-                        health.nest("/api/v1", pairing.routes(port))
+                        let cast_pairing = pairing.clone();
+                        health
+                            .nest("/api/v1", pairing.routes(port))
+                            .nest("/cast", crate::cast::router(crate::protocol::DavState { pairing: cast_pairing }))
                     } else {
                         health
                     };

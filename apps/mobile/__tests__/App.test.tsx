@@ -119,14 +119,14 @@ test('reconnects after regaining network and clears a revoked session', async ()
   };
   try {
     await ReactTestRenderer.act(async () => { app = ReactTestRenderer.create(<App />); });
-    expect(texts()).toMatch(/Test PC\s+· 已连接/);
+    expect(texts()).toMatch(/已连接\s+Test PC/);
     network = 'offline';
     await tick();
     await tick();
     expect(texts()).toContain('电脑暂时离线');
     network = 'online';
     await tick();
-    expect(texts()).toMatch(/Test PC\s+· 已连接/);
+    expect(texts()).toMatch(/已连接\s+Test PC/);
     network = 'revoked';
     await tick();
     expect(texts()).toContain('请重新配对');

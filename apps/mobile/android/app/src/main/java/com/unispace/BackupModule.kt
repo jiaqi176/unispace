@@ -8,12 +8,8 @@ import android.app.Service
 import android.content.pm.ServiceInfo
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.database.ContentObserver
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.BatteryManager
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
@@ -102,6 +98,63 @@ class BackupModule(private val context: ReactApplicationContext) : ReactContextB
             } finally {
                 handler.removeCallbacks(timeout)
             }
+        }
+    }
+    @ReactMethod fun assets(album: String, promise: Promise) {
+        val signal = CancellationSignal()
+        val timeout = Runnable {
+            promise.reject("MEDIA_TIMEOUT", "读取相册超时，请重试。")
+            Thread { signal.cancel() }.start()
+        }
+        handler.postDelayed(timeout, 20_000)
+        worker.execute {
+            try {
+                val access = mediaAccess(context, true)
+                if (access == MediaAccess.NONE) throw MediaReadError("请允许读取手机相册后重试。")
+                val items = JSONArray()
+                val fingerprints = context.getSharedPreferences("backup_fingerprints", Context.MODE_PRIVATE)
+                val deviceScope = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+                media(context, true, signal) { asset ->
+                    if (album.isNotEmpty() && asset.album != album) return@media
+                    items.put(JSONObject()
+                        .put("id", asset.id)
+                        .put("uri", asset.uri.toString())
+                        .put("name", asset.name)
+                        .put("size", asset.size)
+                        .put("taken", asset.date)
+                        .put("added", asset.added)
+                        .put("width", asset.width)
+                        .put("height", asset.height)
+                        .put("duration", asset.duration)
+                        .put("backupHash", fingerprints.getString(asset.id, null)
+                            ?.takeIf { it.startsWith("${fingerprintInput(deviceScope, asset)};") }?.substringAfterLast(';'))
+                        .put("video", asset.id.startsWith("1:")))
+                }
+                promise.resolve(JSONObject().put("items", items)
+                    .put("partial", access == MediaAccess.PARTIAL).toString())
+            } catch (e: Exception) {
+                promise.reject("MEDIA", (e as? MediaReadError)?.message ?: "无法读取相册，请重试。", e)
+            } finally {
+                handler.removeCallbacks(timeout)
+            }
+        }
+    }
+    @ReactMethod fun assetCover(raw: String, promise: Promise) {
+        worker.execute {
+            val uri = android.net.Uri.parse(raw)
+            val valid = uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY &&
+                uri.pathSegments.size == 4 && uri.pathSegments[1] in setOf("images", "video") &&
+                uri.pathSegments[2] == "media" && uri.lastPathSegment?.toLongOrNull() != null
+            if (!valid) { promise.resolve(null); return@execute }
+            val cover = runCatching {
+                val bitmap = context.contentResolver.loadThumbnail(uri, android.util.Size(256, 256), null)
+                try {
+                    val output = ByteArrayOutputStream()
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, output))
+                    "data:image/jpeg;base64," + android.util.Base64.encodeToString(output.toByteArray(), android.util.Base64.NO_WRAP)
+                } finally { bitmap.recycle() }
+            }.getOrNull()
+            promise.resolve(cover)
         }
     }
     @ReactMethod fun albumCover(raw: String, promise: Promise) {
@@ -397,7 +450,9 @@ private class Waiting(message: String) : IOException(message)
 private class MediaReadError(message: String) : IOException(message)
 private data class AlbumSummary(val name: String, val cover: android.net.Uri, var count: Int = 0)
 private data class Media(val id: String, val uri: android.net.Uri, val name: String, val size: Long,
-                         val date: Long, val added: Long, val width: Int, val height: Int, val album: String, val albumName: String)
+                         val date: Long, val added: Long, val width: Int, val height: Int, val duration: Long, val album: String, val albumName: String)
+private fun fingerprintInput(deviceScope: String?, asset: Media): String =
+    "$deviceScope:${asset.id}|${asset.date}|${asset.width}|${asset.height}|${asset.size}"
 private fun collections() = listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
 private enum class MediaAccess { FULL, PARTIAL, NONE }
 private fun mediaAccess(context: Context, videos: Boolean): MediaAccess = when {
@@ -411,7 +466,7 @@ private fun permission(context: Context, video: Boolean): Boolean {
     return context.checkSelfPermission(read) == PackageManager.PERMISSION_GRANTED
 }
 private fun media(context: Context, videos: Boolean, signal: CancellationSignal, visit: (Media) -> Unit) {
-    val columns = arrayOf("_id", "_display_name", "_size", "datetaken", "date_added", "width", "height", "bucket_id", "bucket_display_name", "volume_name")
+    val columns = arrayOf("_id", "_display_name", "_size", "datetaken", "date_added", "width", "height", "duration", "bucket_id", "bucket_display_name", "volume_name")
     for ((index, collection) in collections().withIndex()) {
         if (index == 1 && !videos) continue
         signal.throwIfCanceled()
@@ -423,15 +478,15 @@ private fun media(context: Context, videos: Boolean, signal: CancellationSignal,
                 val name = cursor.getString(1) ?: continue
                 val added = cursor.getLong(4)
                 val taken = cursor.getLong(3).takeIf { it > 0 } ?: added * 1000
-                val bucket = "${cursor.getString(9)}:${cursor.getString(7)}"
+                val bucket = "${cursor.getString(10)}:${cursor.getString(8)}"
                 if (taken <= 0 || cursor.isNull(2)) continue
                 val id = cursor.getLong(0)
-                val volume = cursor.getString(9)
+                val volume = cursor.getString(10)
                 val origin = if (volume == null) collection else if (index == 0) {
                     MediaStore.Images.Media.getContentUri(volume)
                 } else MediaStore.Video.Media.getContentUri(volume)
                 visit(Media("$index:$volume:$id", android.content.ContentUris.withAppendedId(origin, id),
-                    name, cursor.getLong(2), taken, added, cursor.getInt(5), cursor.getInt(6), bucket, cursor.getString(8) ?: "其他"))
+                    name, cursor.getLong(2), taken, added, cursor.getInt(5), cursor.getInt(6), cursor.getLong(7), bucket, cursor.getString(9) ?: "其他"))
             }
         }
     }
@@ -457,7 +512,7 @@ private class Runner(private val service: BackupService, private val job: Backup
     private val fingerprints = service.getSharedPreferences("backup_fingerprints", Context.MODE_PRIVATE)
     private val deviceScope = android.provider.Settings.Secure.getString(service.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
     private fun fingerprint(asset: Media): String {
-        val input = "$deviceScope:${asset.id}|${asset.date}|${asset.width}|${asset.height}|${asset.size}"
+        val input = fingerprintInput(deviceScope, asset)
         fingerprints.getString(asset.id, null)?.takeIf { it.startsWith("$input;") }?.let { return it.substringAfterLast(';') }
         // 轻量内容指纹：元数据 + 文件前 1 MiB 内容（不超过 1 MiB 的文件即完整内容），按资产缓存以支持增量去重。
         val digest = MessageDigest.getInstance("SHA-256")
@@ -498,14 +553,6 @@ private class Runner(private val service: BackupService, private val job: Backup
         val access = mediaAccess(service, config.getBoolean("includeVideos"))
         if (access == MediaAccess.NONE) throw Waiting("等待相册权限")
         partial = access == MediaAccess.PARTIAL
-        if (config.getBoolean("wifiOnly")) {
-            val network = service.getSystemService(ConnectivityManager::class.java)
-            if (network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) throw Waiting("等待 Wi-Fi")
-        }
-        if (config.getBoolean("chargingOnly")) {
-            val charging = service.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
-            if (charging == 0) throw Waiting("等待充电")
-        }
     }
     fun run(): String {
         try {
@@ -541,7 +588,7 @@ private class Runner(private val service: BackupService, private val job: Backup
                     partial -> "授权范围内没有符合条件的文件。"
                     visible == 0 && selected != null -> "所选相簿没有可备份的文件。"
                     visible == 0 -> "手机相簿没有可备份的文件。"
-                    else -> "当前时间范围内没有新增文件。"
+                    else -> "所选相簿有 $visible 个文件，但均早于任务创建时间。请在备份设置中选择「全部时间」后保存。"
                 })
                 return terminal
             }

@@ -1,6 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Alert, AppState, BackHandler, FlatList, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
-import {Chevron, Notice, NoticeText, Tile, cardShadow, colors} from './Theme';
+import {AppState, BackHandler, FlatList, Image, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Pressable} from './ui/Controls';
+import {Entrance, MotionModal} from './ui/Motion';
+import {useDialog} from './ui/Dialog';
+import {CloudPhotoPreview} from './ui/PhotoPreview';
+import {DlnaButton} from './ui/Dlna';
+import {Chevron, Notice, NoticeText, Tile, cardShadow, colors, kindIcon} from './Theme';
+import {Ellipsis, Trash2} from 'lucide-react-native';
 import {categoryLabel} from './Home';
 import type {CategoryKind} from './Home';
 
@@ -16,7 +22,7 @@ const join = (parent:string, name:string) => parent ? `${parent}/${name}` : name
 const keyOf = (item:Entry) => item.relativePath ?? item.id;
 type Preview = {kind:string; content?:string; poster?:string|null; exif?:{takenAt?:number|null;latitude?:number|null;longitude?:number|null}};
 type PreviewTarget = {item:Entry; mountId:string; path:string};
-type PreviewSheet = PreviewTarget & ({status:'loading'} | {status:'ready'; result:Preview} | {status:'error'; message:string});
+type PreviewSheet = PreviewTarget & ({status:'photo'} | {status:'loading'} | {status:'ready'; result:Preview} | {status:'error'; message:string});
 
 function EntryArt({api, mountId, item, path, grid}:{api:Api; mountId:string; item:Entry; path:string; grid:boolean}) {
   const [uri, setUri] = useState('');
@@ -28,11 +34,10 @@ function EntryArt({api, mountId, item, path, grid}:{api:Api; mountId:string; ite
       .catch(() => undefined);
     return () => { active = false; };
   }, [api, grid, item.hasThumb, mountId, path]);
-  return uri ? <Image accessibilityLabel={item.name} resizeMode="cover" style={[styles.thumb, grid && styles.gridThumb]} source={{uri}}/> : <Tile glyph={glyphFor(item)}/>;
+  return uri ? <Image accessibilityLabel={item.name} resizeMode="cover" style={[styles.thumb, grid && styles.gridThumb]} source={{uri}}/> : <Tile icon={kindIcon(item.kind)}/>;
 }
 
 const sizeLabel = (bytes:number) => bytes < 1024 ? `${bytes} B` : bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
-const glyphFor = (item:Entry) => item.kind === 'dir' ? '▤' : item.kind === 'image' ? '▣' : item.kind === 'video' ? '▶' : item.kind === 'doc' ? '▥' : item.kind === 'audio' ? '♪' : item.kind === 'archive' ? '▤' : '◇';
 const captionFor = (item:Entry) => {
   const meta = item.kind === 'dir' ? '文件夹' : sizeLabel(item.size);
   if (item.relativePath === undefined) return meta;
@@ -40,12 +45,12 @@ const captionFor = (item:Entry) => {
   return parent ? `${parent} · ${meta}` : meta;
 };
 
-function Button({label, accessibilityLabel, onPress, disabled=false, primary=false, quiet=false, danger=false}:{
-  label:string; accessibilityLabel?:string; onPress:()=>void; disabled?:boolean; primary?:boolean; quiet?:boolean; danger?:boolean;
+function Button({label, icon, accessibilityLabel, onPress, disabled=false, primary=false, quiet=false, danger=false}:{
+  label:string; icon?:React.ReactNode; accessibilityLabel?:string; onPress:()=>void; disabled?:boolean; primary?:boolean; quiet?:boolean; danger?:boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{disabled}} disabled={disabled}
     onPress={onPress} style={({pressed})=>[styles.button, primary&&styles.primaryButton, quiet&&styles.quietButton, danger&&styles.dangerButton, (pressed || disabled) && styles.muted]}>
-    <Text style={[styles.action, primary&&styles.primaryAction, quiet&&styles.quietAction, danger&&styles.dangerAction]}>{label}</Text>
+    {icon}{label !== '' && <Text style={[styles.action, primary&&styles.primaryAction, quiet&&styles.quietAction, danger&&styles.dangerAction]}>{label}</Text>}
   </Pressable>;
 }
 
@@ -58,6 +63,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
   download:(mountId:string,path:string,name:string,size:number)=>Promise<string>;
   showTransfers:()=>void;
 }) {
+  const showDialog = useDialog();
   const [mounts,setMounts] = useState<Mount[]>([]);
   const [mountId,setMountId] = useState<string|null>(null);
   const mount = mounts.find(space=>space.id===mountId);
@@ -207,7 +213,9 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
   function openPreview(entry:Entry, targetMountId:string, entryPath:string) {
     const seq = ++previewSeq.current;
     const target = {item:entry, mountId:targetMountId, path:entryPath};
-    setPreview({...target,status:'loading'}); setMessage('');
+    setMessage('');
+    if (entry.kind === 'image') { setPreview({...target,status:'photo'}); return; }
+    setPreview({...target,status:'loading'});
     api<Preview>(`/fs/preview?mountId=${encodeURIComponent(targetMountId)}&path=${encodeURIComponent(entryPath)}`).then(result=>{
       if (previewSeq.current !== seq) return;
       setPreview({...target,status:'ready',result});
@@ -287,7 +295,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     {trash !== null ? <View style={styles.panel}>
       <View style={styles.actions}>
         <Button label="返回文件" onPress={()=>setTrash(null)}/>
-        <Button label="清空回收站" quiet disabled={busy || !trash.length} onPress={()=>Alert.alert('清空回收站？','清空后其中的文件无法恢复。',[
+        <Button label="清空回收站" quiet disabled={busy || !trash.length} onPress={()=>showDialog('清空回收站？','清空后其中的文件无法恢复。',[
           {text:'取消',style:'cancel'},
           {text:'清空',style:'destructive',onPress:()=>act(async()=>{await api('/trash/empty',{});setTrash([]);reload();setMessage('已清空回收站');})},
         ])}/>
@@ -356,7 +364,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     ListEmptyComponent={!listError && (mount || trash !== null) ? <View style={styles.empty}><Text style={styles.emptyTitle}>{loading ? '正在读取…' : trash !== null ? '回收站为空' : search.trim() ? '未找到匹配的文件' : category ? '此分类下暂无文件' : '此文件夹为空'}</Text></View> : null}
     renderItem={({item})=>{
       if ('path' in item) return <View style={styles.row}>
-        <Tile glyph="⌫"/>
+        <Tile icon={Trash2}/>
         <View style={styles.entryCopy}><Text numberOfLines={2} style={styles.label}>{item.path}</Text><Text style={styles.caption}>回收站</Text></View>
         <Button label="恢复" disabled={busy} onPress={()=>restore(item.id)}/>
       </View>;
@@ -380,13 +388,13 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
           showTransfers();
         })}/>}
         {mount && <View style={grid ? styles.gridMenu : undefined}>
-          <Button label="⋯" accessibilityLabel={`${item.name}的详情`} quiet
+          <Button label="" accessibilityLabel={`${item.name}的详情`} icon={<Ellipsis size={16} color={colors.ink2}/>} quiet
             onPress={()=>setDetails({item,mountId:mount.id,path:entryPath})}/>
         </View>}
       </View>;
     }}/>
-    <Modal visible={active && details!==null} transparent animationType="fade" onRequestClose={()=>setDetails(null)}>
-      {details && <View style={styles.overlay}><View style={styles.sheet} accessibilityViewIsModal>
+    <MotionModal visible={active && details!==null} transparent onRequestClose={()=>setDetails(null)}>
+      {details && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.sheetHandle}/>
         <View style={styles.titleRow}>
           <Text accessibilityRole="header" style={styles.sheetTitle}>{details.item.kind==='dir' ? '文件夹详情' : '文件详情'}</Text>
@@ -394,7 +402,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
         </View>
         <ScrollView style={styles.detailsBody}>
           <View style={styles.row}>
-            <Tile glyph={glyphFor(details.item)}/>
+            <Tile icon={kindIcon(details.item.kind)}/>
             <View style={styles.entryCopy}>
               <Text style={styles.label} selectable>{details.item.name}</Text>
               <Text style={styles.caption}>
@@ -414,10 +422,10 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
             setUndo(result.ids); reload(); setMessage('已移到回收站');
           })}/>
         </View>}
-      </View></View>}
-    </Modal>
-    <Modal visible={active && picker!==null} transparent animationType="fade" onRequestClose={()=>setPicker(null)}>
-      <View style={styles.overlay}><View style={styles.sheet} accessibilityViewIsModal>
+      </Entrance></View>}
+    </MotionModal>
+    <MotionModal visible={active && picker!==null} transparent onRequestClose={()=>setPicker(null)}>
+      <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.sheetHandle}/>
         <View style={styles.titleRow}>
           <Text accessibilityRole="header" style={styles.sheetTitle}>{picker==='spaces' ? '选择空间' : '上传文件'}</Text>
@@ -431,10 +439,13 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
           label={images?'选择照片':'选择文件'} onPress={()=>{setPicker(null);act(async()=>{
             if (await upload(mount.id,path,images)) showTransfers();
           });}}/>)}
-      </View></View>
-    </Modal>
-    <Modal visible={preview!==null} transparent animationType="fade" onRequestClose={cancelPreview}>
-      {preview && <View style={styles.overlay}><View style={styles.sheet} accessibilityViewIsModal>
+      </Entrance></View>
+    </MotionModal>
+    {active && preview?.status === 'photo' && <CloudPhotoPreview
+      target={{name:preview.item.name, mountId:preview.mountId, path:preview.path}} api={api} onClose={cancelPreview}
+      download={()=>download(preview.mountId,preview.path,preview.item.name,preview.item.size)} onDownloaded={showTransfers}/>}
+    <MotionModal visible={active && preview!==null && preview.status!=='photo'} transparent onRequestClose={cancelPreview}>
+      {preview && preview.status!=='photo' && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.sheetHandle}/>
         <View style={styles.titleRow}><Text accessibilityRole="header" numberOfLines={2} style={styles.sheetTitle}>{preview.item.name}</Text><Button label="关闭" quiet onPress={cancelPreview}/></View>
         {preview.status==='loading' && <View style={styles.previewLoading}>
@@ -456,12 +467,13 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
         </Text>}
         {['large','unsupported'].includes(preview.result.kind) && <Text style={styles.caption}>此文件可下载后打开。</Text>}
         </>}
+        {preview.item.kind === 'video' && <DlnaButton target={{name:preview.item.name, video:true, mountId:preview.mountId, path:preview.path, api}}/>}
         <Button label="下载文件" primary disabled={busy || preview.status==='loading'} onPress={()=>act(async()=>{
           await download(preview.mountId,preview.path,preview.item.name,preview.item.size);
           cancelPreview();showTransfers();
         })}/>
-      </View></View>}
-    </Modal>
+      </Entrance></View>}
+    </MotionModal>
   </>;
 }
 
@@ -497,7 +509,7 @@ const styles=StyleSheet.create({
   gridEntry:{flexDirection:'column',alignItems:'flex-start',gap:10},
   entryCopy:{flex:1,minWidth:0,gap:3},
   label:{color:colors.ink,fontSize:15,fontWeight:'500'},
-  button:{minHeight:42,justifyContent:'center',alignItems:'center',borderRadius:12,paddingHorizontal:12,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:'rgba(255,255,255,0.56)'},
+  button:{minHeight:42,flexDirection:'row',justifyContent:'center',alignItems:'center',gap:6,borderRadius:12,paddingHorizontal:12,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:'rgba(255,255,255,0.56)'},
   primaryButton:{backgroundColor:colors.accent,borderColor:colors.accent,shadowColor:'#48586C',shadowOpacity:.16,shadowRadius:10,shadowOffset:{width:0,height:3},elevation:2},
   quietButton:{backgroundColor:'transparent',borderColor:'transparent'},
   dangerButton:{backgroundColor:colors.dangerBg},

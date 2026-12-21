@@ -284,6 +284,16 @@ impl Spaces {
     }
 
     fn recent(&self, query: RecentQuery) -> Result<Value, FileError> {
+        self.collect_recent(query, None)
+    }
+
+    fn album(&self, query: AlbumQuery) -> Result<Value, FileError> {
+        self.collect_recent(RecentQuery {
+            mount_id: "personal".into(), kind: query.kind.clone(), limit: Some(120),
+        }, Some(query))
+    }
+
+    fn collect_recent(&self, query: RecentQuery, album: Option<AlbumQuery>) -> Result<Value, FileError> {
         let kind = match query.kind.as_deref() {
             None => None,
             Some(value @ ("image" | "video" | "audio" | "archive" | "doc" | "other")) => {
@@ -299,6 +309,8 @@ impl Spaces {
         };
         let mount = self.mount(&query.mount_id, false)?;
         let limit = query.limit.unwrap_or(20).clamp(1, 200);
+        let offset = album.as_ref().map_or(0, |q| q.page.saturating_sub(1).saturating_mul(limit));
+        let mut media = Vec::new();
         let mut stack = vec![("".to_owned(), fs::read_dir(&mount.root)?)];
         let mut items: Vec<(String, Entry)> = Vec::new();
         let mut visited = 0usize;
@@ -344,8 +356,23 @@ impl Spaces {
                 }
                 continue;
             }
+            let created = album.as_ref().and_then(|_| metadata.created().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|time| time.as_millis() as u64);
             let item = entry(name, metadata);
             if kind.is_some_and(|kind| item.kind != kind) {
+                continue;
+            }
+            if let Some(album) = &album {
+                if !matches!(item.kind, "image" | "video") { continue; }
+                let created = created.unwrap_or(item.mtime);
+                let date = match album.sort {
+                    AlbumSort::Created => created,
+                    AlbumSort::Taken => crate::exif::lookup_meta(&self.db, &self.user, &mount.id, &relative)
+                        .and_then(|meta| meta.taken_at)
+                        .and_then(|stamp| u64::try_from(stamp).ok()).unwrap_or(created),
+                };
+                media.push((date, relative, item));
                 continue;
             }
             items.push((relative, item));
@@ -353,6 +380,18 @@ impl Spaces {
                 sort_recent(&mut items);
                 items.truncate(limit);
             }
+        }
+        if let Some(album) = album {
+            media.sort_unstable_by(|a, b| {
+                let time = if album.asc { a.0.cmp(&b.0) } else { b.0.cmp(&a.0) };
+                time.then_with(|| a.1.cmp(&b.1))
+            });
+            let total = media.len();
+            let items = media.into_iter().skip(offset).take(limit).map(|(date, path, item)| {
+                json!({"relativePath":path, "id":item.id, "name":item.name, "kind":item.kind,
+                    "size":item.size, "mtime":item.mtime, "hasThumb":item.has_thumb, "date":date})
+            }).collect::<Vec<_>>();
+            return Ok(json!({"items":items, "total":total, "truncated":truncated}));
         }
         sort_recent(&mut items);
         items.truncate(limit);
@@ -1170,6 +1209,23 @@ struct RecentQuery {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum AlbumSort {
+    Created,
+    #[default]
+    Taken,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AlbumQuery {
+    kind: Option<String>,
+    sort: AlbumSort,
+    asc: bool,
+    page: usize,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ViewsQuery {
@@ -1247,6 +1303,7 @@ pub fn routes() -> Router<Pairing> {
         .route("/fs/list", get(|State(p): State<Pairing>, h: HeaderMap, Query(q): Query<ListQuery>| execute(p,h,move |s|s.list(q))))
         .route("/fs/search", get(|State(p): State<Pairing>, h: HeaderMap, Query(q): Query<SearchQuery>| execute(p,h,move |s|s.search(q))))
         .route("/fs/recent", get(|State(p): State<Pairing>, h: HeaderMap, Query(q): Query<RecentQuery>| execute(p,h,move |s|s.recent(q))))
+        .route("/fs/album", get(|State(p): State<Pairing>, h: HeaderMap, Query(q): Query<AlbumQuery>| execute(p,h,move |s|s.album(q))))
         .route("/fs/recent-views", get(|State(p): State<Pairing>, h: HeaderMap, Query(q): Query<ViewsQuery>| execute(p,h,move |s|s.recent_views(q.limit.unwrap_or(20)))))
         .route("/fs/preview", get(|State(p): State<Pairing>, h: HeaderMap, Query(q): Query<ListQuery>| execute(p,h,move |s|s.preview(q))))
         .route("/fs/thumbnail", get(|State(p): State<Pairing>, h: HeaderMap, Query(q): Query<ListQuery>| execute(p,h,move |s|s.thumbnail(q))))

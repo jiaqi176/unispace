@@ -361,6 +361,7 @@ impl Pairing {
             .merge(crate::spaces::routes())
             .merge(crate::transfer::routes())
             .merge(crate::backup::routes())
+            .merge(crate::cast::mobile_routes(port))
             .with_state(self)
     }
 }

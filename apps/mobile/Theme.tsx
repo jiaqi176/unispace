@@ -1,30 +1,33 @@
 import React from 'react';
 import {Image, StyleSheet, Text, View} from 'react-native';
+import {Archive, ArrowDownToLine, ChevronRight, Files, File, FileText, House, Images, MonitorSmartphone, Music, Video, type LucideIcon} from 'lucide-react-native';
 
 export const colors = {
-  ambient: '#ECEEF1',
-  window: '#F0F1F3',
-  content: '#F2F2F4',
-  card: '#F8F8FA',
+  ambient: '#EDF0F3',
+  window: '#F4F5F7',
+  content: '#F2F4F6',
+  card: '#F8F9FB',
   cardStrong: '#FFFFFF',
-  inset: '#ECEDEF',
-  ink: '#25272B',
-  ink2: '#60646B',
-  ink3: '#82868E',
-  ink4: '#9599A1',
-  line: 'rgba(30, 35, 45, 0.08)',
-  lineStrong: 'rgba(30, 35, 45, 0.14)',
-  glassBorder: 'rgba(255, 255, 255, 0.86)',
-  accent: '#62748A',
-  accentStrong: '#52647A',
-  accentSoft: '#E1E6EC',
-  focus: '#71859B',
-  success: '#5D7F72',
+  inset: '#E8EBEF',
+  ink: '#25282D',
+  ink2: '#5B626C',
+  ink3: '#656D77',
+  ink4: '#6B737E',
+  line: 'rgba(40, 50, 65, 0.10)',
+  lineStrong: 'rgba(40, 50, 65, 0.16)',
+  glassBorder: 'rgba(255, 255, 255, 0.78)',
+  glass: 'rgba(251, 252, 253, 0.71)',
+  glassStrong: 'rgba(249, 250, 252, 0.93)',
+  accent: '#596B80',
+  accentStrong: '#4C5A6B',
+  accentSoft: '#E0E5EC',
+  focus: '#596E87',
+  success: '#618274',
   warning: '#987A52',
-  warningBg: 'rgba(246, 237, 225, 0.92)',
-  warningInk: '#886841',
-  danger: '#A45F59',
-  dangerBg: 'rgba(245, 233, 231, 0.9)',
+  warningBg: '#F4EDE4',
+  warningInk: '#805A35',
+  danger: '#8E423E',
+  dangerBg: '#F5E9E7',
 };
 
 export const cardShadow = {
@@ -70,55 +73,37 @@ export function Tag({label, dot = false, tone = 'default'}: {label: string; dot?
 }
 
 export function Chevron({color = colors.ink4, size = 20}: {color?: string; size?: number}) {
-  return <Text style={{color, fontSize: size, lineHeight: size, fontWeight: '400'}}>›</Text>;
+  return <ChevronRight aria-hidden color={color} size={size} strokeWidth={1.8}/>;
 }
+
+export const kindIcon = (kind: string): LucideIcon => {
+  if (kind === 'dir') return Files;
+  if (kind === 'image') return Images;
+  if (kind === 'video') return Video;
+  if (kind === 'doc') return FileText;
+  if (kind === 'audio') return Music;
+  if (kind === 'archive') return Archive;
+  return File;
+};
+
+const tabIcons: Record<'home' | 'files' | 'backup' | 'transfers' | 'mine', LucideIcon> = {home: House, files: Files, backup: Images, transfers: ArrowDownToLine, mine: MonitorSmartphone};
 
 export function TabIcon({name, color, size = 20}: {name: 'home' | 'files' | 'backup' | 'transfers' | 'mine'; color: string; size?: number}) {
-  if (name === 'home') {
-    return (
-      <View style={[styles.iconBox, {width: size, height: size}]}>
-        <View style={{width: size * 0.46, height: size * 0.46, borderLeftWidth: 1.5, borderTopWidth: 1.5, borderColor: color, transform: [{rotate: '45deg'}], marginTop: size * 0.14}}/>
-        <View style={{width: size * 0.64, height: size * 0.42, borderWidth: 1.5, borderTopWidth: 0, borderColor: color, marginTop: -size * 0.31, alignItems: 'center', justifyContent: 'flex-end', borderBottomLeftRadius: 2, borderBottomRightRadius: 2}}>
-          <View style={{width: size * 0.16, height: size * 0.22, backgroundColor: color, borderTopLeftRadius: 1.5, borderTopRightRadius: 1.5}}/>
-        </View>
-      </View>
-    );
-  }
-  if (name === 'transfers') {
-    return <View style={[styles.iconBox, {width: size, height: size}]}><Text style={{color, fontSize: size - 2, lineHeight: size, fontWeight: '500'}}>⇅</Text></View>;
-  }
-  if (name === 'backup') {
-    return (
-      <View style={[styles.iconBox, {width: size, height: size}]}>
-        <View style={{width: size, height: size, borderWidth: 1.5, borderColor: color, borderRadius: 4, alignItems: 'center', justifyContent: 'center'}}>
-          <View style={{width: size * 0.34, height: size * 0.34, borderWidth: 1.5, borderColor: color, borderRadius: size * 0.17}}/>
-        </View>
-      </View>
-    );
-  }
-  if (name === 'mine') {
-    return (
-      <View style={[styles.iconBox, {width: size, height: size}]}>
-        <View style={{width: size * 0.36, height: size * 0.36, borderWidth: 1.5, borderColor: color, borderRadius: size * 0.18, marginBottom: 2}}/>
-        <View style={{width: size * 0.72, height: size * 0.34, borderWidth: 1.5, borderColor: color, borderBottomWidth: 0, borderTopLeftRadius: size * 0.36, borderTopRightRadius: size * 0.36}}/>
-      </View>
-    );
-  }
-  return (
-    <View style={[styles.iconBox, {width: size, height: size}]}>
-      <View style={{width: size, height: size * 0.8, borderWidth: 1.5, borderColor: color, borderRadius: 3.5, alignItems: 'center', justifyContent: 'center'}}>
-        <View style={{width: size * 0.42, height: 1.5, borderRadius: 1, backgroundColor: color}}/>
-      </View>
-    </View>
-  );
+  const Icon = tabIcons[name];
+  return <Icon aria-hidden color={color} size={size} strokeWidth={1.7}/>;
 }
 
-export function Mark({glyph}: {glyph: string}) {
-  return <View style={styles.mark}><Text style={styles.markGlyph}>{glyph}</Text></View>;
+export function CategoryIcon({kind, size = 22, color = colors.accentStrong}: {kind: string; size?: number; color?: string}) {
+  const Icon = kindIcon(kind);
+  return <Icon aria-hidden color={color} size={size} strokeWidth={1.7}/>;
 }
 
-export function Tile({glyph}: {glyph: string}) {
-  return <View style={styles.tile}><Text style={styles.tileGlyph}>{glyph}</Text></View>;
+export function Mark({icon: Icon}: {icon?: LucideIcon}) {
+  return <View style={styles.mark}>{Icon ? <Icon aria-hidden color={colors.accent} size={22} strokeWidth={1.7}/> : null}</View>;
+}
+
+export function Tile({icon: Icon}: {icon?: LucideIcon}) {
+  return <View style={styles.tile}>{Icon ? <Icon aria-hidden color={colors.accent} size={18} strokeWidth={1.7}/> : null}</View>;
 }
 
 const styles = StyleSheet.create({

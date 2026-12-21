@@ -189,6 +189,24 @@ impl Backup {
         }
         Ok(config)
     }
+    fn completed(&self, hashes: Vec<String>) -> Reply {
+        if hashes.len() > 500 || hashes.iter().any(|hash| !fingerprint(hash)) {
+            return Err(invalid());
+        }
+        let mut query = self.store.db.prepare(
+            "SELECT EXISTS(SELECT 1 FROM backup_tasks t
+             JOIN backup_assets a ON a.task=t.id JOIN uploads u ON u.id=a.upload
+             WHERE t.owner=?1 AND t.device=?2 AND a.hash=?3 AND u.status='done')",
+        ).map_err(storage)?;
+        let mut completed = Vec::new();
+        for hash in hashes {
+            if query.query_row(params![self.owner, self.device, hash], |row| row.get::<_, bool>(0)).map_err(storage)? {
+                completed.push(hash);
+            }
+        }
+        Ok(Json(json!({"completed": completed})))
+    }
+
     fn check(&self, q: Check) -> Reply {
         self.enabled(&q.task_id)?;
         if q.hashes.len() > 500 || q.hashes.iter().any(|h| !fingerprint(h)) {
@@ -415,6 +433,10 @@ struct Check {
     hashes: Vec<String>,
 }
 #[derive(Deserialize)]
+struct Completed {
+    hashes: Vec<String>,
+}
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Asset {
     task_id: String,
@@ -434,6 +456,11 @@ async fn run(
 }
 pub fn routes() -> Router<Pairing> {
     Router::new()
+        .route("/backup/completed", post(
+            |State(p): State<Pairing>, h: HeaderMap, Json(q): Json<Completed>| {
+                run(p, h, move |b| b.completed(q.hashes))
+            },
+        ))
         .route(
             "/backup/tasks",
             get(|State(p): State<Pairing>, h: HeaderMap| run(p, h, |b| b.list())),
