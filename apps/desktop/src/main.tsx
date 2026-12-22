@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isTauri, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom'
+import { HashRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { MotionConfig } from 'motion/react'
+import { Fade, PageEntrance } from './motion'
 import { ArrowDownToLine, Folder, FolderOpen, Globe, History, House, Images, Minus, Settings as SettingsIcon, Smartphone, Square, Users, X } from 'lucide-react'
 import { Badge, Button, Dialog, ErrorMessage, Hint, Page } from './ui'
 import { Activity, Backups, Devices, Members, Network, Overview, Services, Settings, Spaces, Transfers, useAction } from './pages'
@@ -18,6 +20,8 @@ const sections = [
   ['工作空间', [['/', '概览', House], ['/files', '文件', Folder], ['/transfers', '传输', ArrowDownToLine], ['/backups', '相册备份', Images]]],
   ['主机管理', [['/spaces', '共享文件夹', FolderOpen], ['/members', '家庭成员', Users], ['/devices', '设备', Smartphone], ['/services', '对外服务', Globe], ['/activity', '活动记录', History], ['/settings', '设置', SettingsIcon]]],
 ] as const
+// 侧栏顺序即导航顺序：用于判断页面切换方向，决定入场滑入的方向。
+const routeOrder: readonly string[] = sections.flatMap(([, links]) => links.map(([url]) => url))
 
 function WindowBar({ host }: { host?: Snapshot }) {
   const [error, setError] = useState<unknown>(null)
@@ -27,6 +31,21 @@ function WindowBar({ host }: { host?: Snapshot }) {
   return <><header data-tauri-drag-region className="window-bar"><div data-tauri-drag-region className="flex flex-wrap items-center gap-2"><strong data-tauri-drag-region>UniSpace</strong><span data-tauri-drag-region className="text-xs text-muted-foreground">家庭云空间</span>{host?.configured && <Badge>{states[host.status] || host.status}</Badge>}</div><div className="flex gap-1" role="group" aria-label="窗口控制"><Button size="icon" variant="ghost" aria-label="最小化" onClick={() => run(w => w.minimize())}><Minus /></Button><Button size="icon" variant="ghost" aria-label="切换最大化" onClick={() => run(w => w.toggleMaximize())}><Square /></Button><Button size="icon" variant="ghost" aria-label="关闭窗口" onClick={() => run(w => w.close())}><X /></Button></div></header>{error != null && <ErrorMessage error={error} />}</>
 }
 function HostShell({ host }: { host: Snapshot }) {
+  const { pathname } = useLocation()
+  const main = useRef<HTMLElement>(null)
+  const positions = useRef(new Map<string, number>())
+  // 记录上一次的路径，用于计算页面切换方向；渲染时仍是旧值，提交后更新。
+  const previousPath = useRef(pathname)
+  useEffect(() => { previousPath.current = pathname }, [pathname])
+  const direction = useMemo(() => {
+    const delta = routeOrder.indexOf(pathname) - routeOrder.indexOf(previousPath.current)
+    return delta > 0 ? 1 : -1
+  }, [pathname])
+  useLayoutEffect(() => {
+    const element = main.current
+    if (!element) return
+    element.scrollTop = positions.current.get(pathname) ?? 0
+  }, [pathname])
   const [showPair, setShowPair] = useState(false)
   const pairTrigger = useRef<HTMLElement | null>(null)
   const openPair = () => { pairTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setShowPair(true) }
@@ -49,13 +68,13 @@ function HostShell({ host }: { host: Snapshot }) {
   }
   return <div className="flex min-h-0 flex-1">
     <nav className="workspace-sidebar" aria-label="主机管理">{sections.map(([section, links]) => <div className="space-y-1" key={section}><p className="hidden px-2.5 py-1 text-xs font-medium text-muted-foreground md:block">{section}</p>{links.map(([url, label, Icon]) => <NavLink key={url} end={url === '/'} to={url} aria-label={label} title={label} className="sidebar-link"><Icon size={17} strokeWidth={1.65} aria-hidden="true" /><span className="hidden md:inline">{label}</span></NavLink>)}</div>)}</nav>
-    <main className="workspace-main">
-    {decisionNotice && <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2" role="status">{decisionNotice}<Button variant="ghost" size="sm" onClick={() => setDecisionNotice('')}>关闭</Button></div>}
+    <main ref={main} className="workspace-main" onScroll={event => positions.current.set(pathname, event.currentTarget.scrollTop)}>
+    {decisionNotice && <Fade className="mb-4"><div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2" role="status">{decisionNotice}<Button variant="ghost" size="sm" onClick={() => setDecisionNotice('')}>关闭</Button></div></Fade>}
     {decision.isError && decision.variables?.args?.id !== current?.id && <ErrorMessage error={decision.error} />}
-    <Routes>
+    <PageEntrance key={pathname} direction={direction}><Routes>
       <Route path="/" element={<Overview host={host} onPair={openPair} />} /><Route path="/files" element={<Files />} /><Route path="/transfers" element={<Transfers />} /><Route path="/backups" element={<Backups />} /><Route path="/spaces" element={<Spaces />} /><Route path="/members" element={<Members />} />
       <Route path="/devices" element={<Devices host={host} onPair={openPair} decide={id => { decision.reset(); setRequestId(id) }} />} /><Route path="/services" element={<Services host={host} />} /><Route path="/activity" element={<Activity />} /><Route path="/settings" element={<SettingsRoute host={host} />} /><Route path="*" element={<Navigate replace to="/" />} />
-    </Routes></main>
+    </Routes></PageEntrance></main>
     {showPair && <Dialog title="配对信息" returnFocus={() => pairTrigger.current} onClose={() => setShowPair(false)}>{pair.isError && <ErrorMessage error={pair.error} retry={() => void pair.refetch()} />}{pair.isPending && <Hint>正在读取配对码…</Hint>}<Network host={host} pairing={pair.data} /></Dialog>}
     {!showPair && current && <Dialog title="设备请求连接" description={`${current.name} 请求连接这台电脑。${current.ip} · 剩余 ${current.seconds} 秒`} busy={decision.isPending} onClose={() => closeRequest(current.id)}>
       {decision.isError && decision.variables?.args?.id === current.id && <ErrorMessage error={decision.error} />}
@@ -98,4 +117,4 @@ if (desktop) {
   window.addEventListener('unhandledrejection', () => report(true, 'Unhandled desktop UI rejection'))
   report(false, 'UniSpace Windows UI started')
 }
-createRoot(document.getElementById('root')!).render(desktop ? <QueryClientProvider client={client}><HashRouter><App /></HashRouter></QueryClientProvider> : <main className="p-6"><Page title="UniSpace"><Hint>请使用 Windows 版 UniSpace 打开主机界面。</Hint></Page></main>)
+createRoot(document.getElementById('root')!).render(desktop ? <QueryClientProvider client={client}><HashRouter><MotionConfig reducedMotion="user"><App /></MotionConfig></HashRouter></QueryClientProvider> : <main className="p-6"><Page title="UniSpace"><Hint>请使用 Windows 版 UniSpace 打开主机界面。</Hint></Page></main>)

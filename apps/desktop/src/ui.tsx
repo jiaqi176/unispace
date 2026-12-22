@@ -3,10 +3,12 @@ import { clsx } from 'clsx'
 import { Dialog as Primitive, Select as SelectPrimitive, Checkbox as CheckboxPrimitive } from 'radix-ui'
 import { Check, ChevronDown, X } from 'lucide-react'
 import { twMerge } from 'tailwind-merge'
-import type { ComponentProps, ReactNode } from 'react'
+import { useState, type ComponentProps, type ReactNode } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
+import { easeOut, Entrance } from './motion'
 
 const cn = (...classes: Parameters<typeof clsx>) => twMerge(clsx(...classes))
-const buttonVariants = cva('inline-flex shrink-0 items-center justify-center gap-2 rounded-lg text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-4', {
+const buttonVariants = cva('inline-flex shrink-0 items-center justify-center gap-2 rounded-lg text-sm font-medium transition-[background-color,color,border-color,scale] duration-150 motion-safe:active:enabled:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-4', {
   variants: {
     variant: {
       default: 'bg-primary text-primary-foreground hover:bg-primary/90',
@@ -22,31 +24,37 @@ export function Button({ className, variant, size, type = 'button', ...props }: 
   return <button type={type} className={cn(buttonVariants({ variant, size }), className)} {...props} />
 }
 export function Input({ className, ...props }: ComponentProps<'input'>) {
-  return <input className={cn('min-h-10 w-full rounded-lg border border-border bg-card px-3 text-sm placeholder:text-muted-foreground disabled:opacity-60', className)} {...props} />
+  return <input className={cn('min-h-10 min-w-0 w-full rounded-lg border border-border bg-card px-3 text-sm placeholder:text-muted-foreground disabled:opacity-60', className)} {...props} />
 }
 export function Dialog({ title, description, children, onClose, returnFocus, busy = false }: { title: string; description?: string; children: ReactNode; onClose: () => void; returnFocus?: () => HTMLElement | null; busy?: boolean }) {
+  const reduce = useReducedMotion()
+  const [previousFocus] = useState(() => returnFocus?.() ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null))
   return <Primitive.Root open onOpenChange={open => { if (!open && !busy) onClose() }}><Primitive.Portal>
-    <Primitive.Overlay className="fixed inset-0 z-40 bg-slate-950/45" />
-    <Primitive.Content {...(!description ? { 'aria-describedby': undefined } : {})} aria-busy={busy} onCloseAutoFocus={event => { const target = returnFocus?.(); if (target?.isConnected) { event.preventDefault(); target.focus() } }} className="glass-dialog fixed top-1/2 left-1/2 z-50 max-h-[85vh] w-[min(90vw,38rem)] -translate-1/2 overflow-y-auto rounded-2xl p-6 text-foreground">
+    <Primitive.Overlay asChild><motion.div className="fixed inset-0 z-40 bg-slate-950/45" initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduce ? 0 : 0.15 }} /></Primitive.Overlay>
+    <Primitive.Content asChild {...(!description ? { 'aria-describedby': undefined } : {})} aria-busy={busy} onCloseAutoFocus={event => { const target = returnFocus?.() ?? previousFocus; if (target?.isConnected) { event.preventDefault(); target.focus() } }}>
+      <motion.div className="glass-dialog fixed top-1/2 left-1/2 z-50 max-h-[85vh] min-w-0 w-[min(90vw,38rem)] -translate-1/2 overflow-x-hidden overflow-y-auto rounded-2xl p-6 text-foreground"
+        initial={reduce ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduce ? 0 : 0.2, ease: easeOut }}>
       <div className="flex items-start justify-between gap-4"><Primitive.Title className="text-xl font-semibold break-words">{title}</Primitive.Title><Primitive.Close asChild><Button size="icon" variant="ghost" disabled={busy} aria-label="关闭"><X /></Button></Primitive.Close></div>
-      {description && <Primitive.Description className="mt-1 text-sm leading-6 text-muted-foreground">{description}</Primitive.Description>}
-      <div className="mt-4">{children}</div>
+      {description && <Primitive.Description className="mt-1 min-w-0 text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">{description}</Primitive.Description>}
+      <div className="mt-4 min-w-0">{children}</div>
+      </motion.div>
     </Primitive.Content>
   </Primitive.Portal></Primitive.Root>
 }
 export function Select({ label, value, onChange, options, disabled }: { label: string; value: string; onChange: (value: string) => void; options: readonly (readonly [string, string])[]; disabled?: boolean }) {
+  const reduce = useReducedMotion()
   return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled}>
-    <SelectPrimitive.Trigger aria-label={label} className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm disabled:opacity-50"><SelectPrimitive.Value placeholder={label} /><SelectPrimitive.Icon asChild><ChevronDown size={14} /></SelectPrimitive.Icon></SelectPrimitive.Trigger>
-    <SelectPrimitive.Portal><SelectPrimitive.Content position="popper" sideOffset={4} className="z-[60] max-h-[min(65vh,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-auto rounded-lg border border-border bg-card p-1 text-sm text-foreground shadow-lg">
+    <SelectPrimitive.Trigger aria-label={label} className="control-feedback inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm disabled:opacity-50"><SelectPrimitive.Value placeholder={label} /><SelectPrimitive.Icon asChild><ChevronDown size={14} /></SelectPrimitive.Icon></SelectPrimitive.Trigger>
+    <SelectPrimitive.Portal><SelectPrimitive.Content asChild position="popper" sideOffset={4}><motion.div initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduce ? 0 : 0.13 }} className="z-[60] max-h-[min(65vh,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-auto rounded-lg border border-border bg-card p-1 text-sm text-foreground shadow-lg">
       <SelectPrimitive.Viewport>{options.map(([id, text]) => <SelectPrimitive.Item key={id} value={id} className="relative cursor-pointer rounded-md py-2 pr-7 pl-3 outline-none data-highlighted:bg-muted"><SelectPrimitive.ItemText>{text}</SelectPrimitive.ItemText><SelectPrimitive.ItemIndicator className="absolute top-2 right-2"><Check size={15} /></SelectPrimitive.ItemIndicator></SelectPrimitive.Item>)}</SelectPrimitive.Viewport>
-    </SelectPrimitive.Content></SelectPrimitive.Portal>
+    </motion.div></SelectPrimitive.Content></SelectPrimitive.Portal>
   </SelectPrimitive.Root>
 }
 export function Checkbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
-  return <label className="flex w-fit cursor-pointer items-center gap-2 text-sm"><CheckboxPrimitive.Root checked={checked} onCheckedChange={value => onChange(value === true)} className="grid size-5 place-items-center rounded border border-border bg-card data-checked:bg-primary data-checked:text-white"><CheckboxPrimitive.Indicator><Check size={14} /></CheckboxPrimitive.Indicator></CheckboxPrimitive.Root>{label}</label>
+  return <label className="flex w-fit cursor-pointer items-center gap-2 text-sm"><CheckboxPrimitive.Root checked={checked} onCheckedChange={value => onChange(value === true)} className="interactive-check grid size-5 place-items-center rounded border border-border bg-card data-checked:bg-primary data-checked:text-white"><CheckboxPrimitive.Indicator><Check size={14} /></CheckboxPrimitive.Indicator></CheckboxPrimitive.Root>{label}</label>
 }
 export function ErrorMessage({ error, retry }: { error: unknown; retry?: () => void }) {
-  return <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm break-words text-destructive"><span>{error instanceof Error ? error.message : String(error)}</span>{retry && <Button onClick={retry} variant="outline" size="sm">重试</Button>}</div>
+  return <Entrance role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm break-words text-destructive"><span>{error instanceof Error ? error.message : String(error)}</span>{retry && <Button onClick={retry} variant="outline" size="sm">重试</Button>}</Entrance>
 }
 export function Page({ title, description, actions, children }: { title: string; description?: string; actions?: ReactNode; children: ReactNode }) {
   return <div className="mx-auto max-w-6xl space-y-5"><header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-3xl font-semibold tracking-tight">{title}</h1>{description && <p className="mt-1.5 text-sm text-muted-foreground">{description}</p>}</div>{actions && <div className="flex flex-wrap gap-2">{actions}</div>}</header>{children}</div>

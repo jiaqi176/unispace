@@ -10,6 +10,7 @@ import {reportError} from './Telemetry';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, NativeModules, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Pressable} from './ui/Controls';
+import {GestureHandlerRootView} from 'react-native-gesture-handler';
 import {Entrance, MotionModal, MotionProvider} from './ui/Motion';
 import {CloudPhotoPreview} from './ui/PhotoPreview';
 import {DialogProvider, useDialog} from './ui/Dialog';
@@ -26,8 +27,14 @@ type PairResult = {token:string; username:string};
 type ServerInfo = {serverId:string; name?:string; host?:string; port?:number; httpsEnabled?:boolean; httpsPort?:number; httpsFingerprint?:string|null; httpsUrl?:string; davEnabled?:boolean; smbEnabled?:boolean; version?:string; disks?:Array<{path?:string;total?:number;free?:number}>};
 type NetInfo = {ssid?:string; localIp?:string; prefixLength?:number; wifi?:boolean};
 type NetProbe = {reachable:boolean; latencyMs:number; error?:string; sameSubnet?:boolean; localIp?:string; ssid?:string};
-type DiagData = {info?:ServerInfo; net?:NetInfo|null; probe?:NetProbe|null; trusted?:string|null; discovered?:Host[]; error?:string};
+type DiagData = {info?:ServerInfo; net?:NetInfo|null; probe?:NetProbe|null; trusted?:string|null; discovered?:Host[]; error?:string; trustError?:string};
 export type Tab = 'home' | 'files' | 'transfers' | 'mine';
+const tabOrder: Tab[] = ['home', 'files', 'transfers', 'mine'];
+// 依据标签顺序判断切换方向：向前（右侧）进入的页面从右滑入，向后从左滑入。
+const tabSlide = (from: Tab, to: Tab) => {
+  const delta = tabOrder.indexOf(to) - tabOrder.indexOf(from);
+  return delta > 0 ? 22 : -22;
+};
 const lan = NativeModules.UnispaceLan as {
   discover():Promise<Host[]>; resolveHost(host:string):Promise<string>; deviceName():Promise<string>; appVersion?():Promise<string>;
   recall():Promise<string|null>; remember(value:string):Promise<void>; forget():Promise<boolean>;
@@ -67,7 +74,7 @@ async function request<T>(host:Pick<Host,'host'|'port'>, path:string, options:Re
     if (!reply.ok) throw new RequestError(body.error?.code || '',body.error?.message || '电脑暂时无法处理此操作。');
     return body as T;
   } catch (error) {
-    if (error instanceof Error && (error.name === 'AbortError' || /abort/i.test(error.message))) throw new RequestError('TIMEOUT','电脑响应超时，请检查网络后重试。');
+    if (error instanceof Error && (error.name === 'AbortError' || /abort/i.test(error.message))) throw new RequestError('TIMEOUT','电脑响应超时，可能是电脑正忙或网络不畅，请稍后重试。');
     throw error;
   } finally { clearTimeout(timer); }
 }
@@ -102,6 +109,9 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
   const [localBackupOpen,setLocalBackupOpen] = useState(false);
   const [localAlbumOpen,setLocalAlbumOpen] = useState(false);
   const {tab, backupOpen} = navigation ?? {tab: localTab, backupOpen: localBackupOpen};
+  // 记录上一个标签页，用于计算切换方向（渲染时仍是旧值，提交后更新）。
+  const previousTab = useRef<Tab>(tab);
+  useEffect(() => { previousTab.current = tab; }, [tab]);
   const albumOpen = navigation?.albumOpen ?? localAlbumOpen;
   const setAlbumOpen = navigation?.setAlbumOpen ?? setLocalAlbumOpen;
   const routeNavigate = navigation?.navigate;
@@ -196,7 +206,8 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
       }
       return false;
     }
-  },[requirePairing,confirmCertificate]);
+    // setOnline/setSession 来自 useCallback([store])，store 由 useState 创建、引用稳定，加入依赖不改变行为。
+  },[requirePairing,confirmCertificate,setOnline,setSession]);
 
   const resume = useCallback(async () => {
     const trusted = remembered.current;
@@ -229,9 +240,10 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
     }).catch(()=>{if (mounted) {setMessage('无法读取已保存的连接，请重新配对。'); scan();}});
     const subscription = AppState.addEventListener('change',state=>{if(state==='active') resume().catch(()=>setMessage('无法恢复连接，请重试。'));});
     // 清理时递增配对序号，取消仍在轮询的配对请求。
+    // setSession 引用稳定（useCallback([store])），加入依赖不改变行为。
     // eslint-disable-next-line react-hooks/exhaustive-deps
     return ()=>{mounted=false;activePair.current++;subscription.remove();};
-  },[resume,scan]);
+  },[resume,scan,setSession]);
 
   const choose = async (computer:Host) => {
     setCode(''); setShowCode(false); setMessage(''); setManual(false); setSelected(computer);
@@ -327,7 +339,7 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
         ? lan.diagnose(target.host, target.port, 1800).catch(error => ({reachable:false, latencyMs:0, error:error instanceof Error ? error.message : '端口探测失败。'}))
         : Promise.resolve(null);
       const discoverPromise = lan.discover().catch(()=>[] as Host[]);
-      const infoPromise = request<ServerInfo>(target,'/system/info').catch(()=>undefined);
+      const infoPromise = request<ServerInfo>(target,'/system/info').catch(() => undefined);
       const [net, probe, discovered, info] = await Promise.all([netPromise, probePromise, discoverPromise, infoPromise]);
       const trusted = info?.httpsFingerprint && lan.trustedCertificate
         ? await lan.trustedCertificate(session.computer.id).catch(()=>null)
@@ -347,8 +359,8 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
       {text:'确认信任', onPress:()=>{
         const port = info.httpsPort ?? session.computer.port + 2;
         const task = lan.trustCertificate ? lan.trustCertificate(session.computer.id, session.computer.host, port, fingerprint) : Promise.resolve('');
-        task.then(saved => setDiagData(current => current ? {...current, trusted: saved || normalizePrint(fingerprint)} : current))
-          .catch(error => setMessage(error instanceof Error ? error.message : '证书指纹校验失败。'));
+        task.then(saved => setDiagData(current => current ? {...current, trusted: saved || normalizePrint(fingerprint), trustError: undefined} : current))
+          .catch(error => setDiagData(current => current ? {...current, trustError: error instanceof Error ? error.message : '证书指纹校验失败。'} : current));
       }},
     ]);
   };
@@ -378,7 +390,8 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
       } finally { pending = false; }
     },5000);
     return ()=>clearInterval(timer);
-  },[session,online,requirePairing]);
+    // setOnline 引用稳定（useCallback([store])），加入依赖不改变行为。
+  },[session,online,requirePairing,setOnline]);
 
   const filesApi = useCallback(<T,>(path:string, body?:object, method?:string):Promise<T> => {
     if (!session) return Promise.reject(new Error('请先连接电脑。'));
@@ -460,7 +473,7 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
             showTransfers={()=>openTab('transfers')}/>
         </Entrance>
         {!backupOpen && !albumOpen && (tab !== 'files' || !online) &&
-          <Entrance variant="tab" transition={tab} style={styles.workspaceBody}>
+          <Entrance key={tab} variant="slide" slideFrom={tabSlide(previousTab.current, tab)} style={styles.workspaceBody}>
           {tab === 'home' ? <HomeScreen api={filesApi} connectionId={session.computer.id} hostName={session.computer.name} online={online} backup={backup}
             reconnect={reconnectTrusted} openFiles={openAllFiles} openCategory={openCategory} openFile={openFile} openBackup={openBackup}
             updateBanner={updateBanner}/> : null}
@@ -529,6 +542,7 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
             <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>HTTPS 服务</Text><Text style={styles.copy}>{diagData.info.httpsEnabled ? `已开启 · 端口 ${diagData.info.httpsPort ?? session.computer.port + 2}` : '未开启（局域网 HTTP）'}</Text></View><Tag label={diagData.info.httpsEnabled ? 'HTTPS' : 'HTTP'} dot tone={diagData.info.httpsEnabled ? 'default' : 'neutral'}/></View>
             {diagData.info.httpsFingerprint ? <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>证书指纹（SHA-256）</Text><Text style={styles.diagFingerprint}>{diagData.info.httpsFingerprint}</Text></View></View> : null}
             {diagData.info.httpsFingerprint ? <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>指纹信任状态</Text><Text style={styles.copy}>{normalizePrint(diagData.trusted) === normalizePrint(diagData.info.httpsFingerprint) ? '已确认并固定此指纹' : diagData.trusted ? '指纹已变化，请重新确认' : '尚未确认'}</Text></View>{normalizePrint(diagData.trusted) === normalizePrint(diagData.info.httpsFingerprint) ? <Tag label="已信任" dot/> : <Action label="核对并信任" onPress={trustDiagnosticCertificate}/>}</View> : null}
+            {diagData.trustError ? <View style={styles.diagNotice}><Notice tone="warn"><NoticeText tone="warn">{diagData.trustError}</NoticeText></Notice></View> : null}
           </View> : null}
         </ScrollView></Entrance></View>
       </MotionModal>}
@@ -601,12 +615,13 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
 
 export function AppProviders({children}: {children: React.ReactNode}) {
   const [queryClient] = useState(() => new QueryClient({defaultOptions: {queries: {retry: false}}}));
-  return <QueryClientProvider client={queryClient}><MotionProvider><DialogProvider>{children}</DialogProvider></MotionProvider></QueryClientProvider>;
+  return <GestureHandlerRootView style={styles.root}><QueryClientProvider client={queryClient}><MotionProvider><DialogProvider>{children}</DialogProvider></MotionProvider></QueryClientProvider></GestureHandlerRootView>;
 }
 
 export default function App() { return <SafeAreaProvider><AppProviders><Workspace/></AppProviders></SafeAreaProvider>; }
 
 const styles=StyleSheet.create({
+  root:{flex:1},
   safe:{flex:1,backgroundColor:colors.ambient},
   workspaceBody:{flex:1},
   screen:{paddingHorizontal:18,paddingTop:18,paddingBottom:26,gap:14},
@@ -666,5 +681,6 @@ const styles=StyleSheet.create({
   diagCloseText:{color:colors.accent,fontSize:14,fontWeight:'500'},
   diagSection:{fontSize:13,color:colors.ink3,fontWeight:'600',paddingTop:8,paddingBottom:2},
   diagFingerprint:{color:colors.ink2,fontSize:11.5,lineHeight:18,fontVariant:['tabular-nums']},
+  diagNotice:{marginTop:4,marginBottom:14},
   activeTabText:{color:colors.accentStrong,fontWeight:'600'},
 });

@@ -1,17 +1,34 @@
-﻿import { useEffect, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button, ErrorMessage } from './ui';
 
 type Device = { id: string; name: string; location: string; controlUrl: string };
 type CastDevice = { id: string; name: string; kind: string; ip: string; port: number };
 
-export function DlnaPanel({ mountId, path, title }: { mountId: string; path: string; title?: string }) {
+export function DlnaPanel({ mountId, path, title, open }: { mountId: string; path: string; title?: string; open: boolean }) {
  const [devices, setDevices] = useState<Device[]>([]);
  const [castDevices, setCastDevices] = useState<CastDevice[]>([]);
  const [selected, setSelected] = useState<Device | null>(null);
  const [busy, setBusy] = useState(false);
  const [error, setError] = useState('');
  const [playing, setPlaying] = useState(false);
+ // 断点续播：桌面端没有本地播放器，进度以电视侧记录为准（停止/关闭面板时记住电视位置）。
+ const resumeKey = `dlna-resume:${mountId}:${path}`;
+ const liveRef = useRef({ playing: false, selected: null as Device | null });
+ liveRef.current = { playing, selected };
+
+ const rememberPosition = async () => {
+  const device = liveRef.current.selected;
+  if (!device) return;
+  try {
+   const [position, duration] = await invoke<[number, number]>('dlna_position', { device });
+   if (position > 0 && duration > 0 && position + 10 < duration) {
+    localStorage.setItem(resumeKey, String(position));
+   }
+  } catch {
+   // 记录进度失败不影响投屏主流程
+  }
+ };
 
  const discover = async () => {
   setBusy(true);
@@ -31,15 +48,30 @@ export function DlnaPanel({ mountId, path, title }: { mountId: string; path: str
   }
  };
 
- useEffect(() => { void discover(); }, []);
+ // 折叠态不扫描、不渲染；首次展开才触发搜索，再展开复用已有结果不重扫。
+ const scannedRef = useRef(false);
+ useEffect(() => {
+  if (open && !scannedRef.current) {
+   scannedRef.current = true;
+   void discover();
+  }
+ }, [open]);
 
  const cast = async () => {
   if (!selected) return;
   setBusy(true);
   setError('');
   try {
-   const url = await invoke<string>('cast_mint', { mountId, path });
-   await invoke('dlna_control', { device: selected, action: 'set_uri', uri: url, title: title ?? path.split('/').pop() });
+   const minted = await invoke<{ url: string; mime: string }>('cast_mint', { mountId, path });
+   const position = Number(localStorage.getItem(resumeKey) ?? 0);
+   await invoke('dlna_control', {
+     device: selected,
+     action: 'set_uri',
+     uri: minted.url,
+     mime: minted.mime,
+     title: title ?? path.split('/').pop(),
+     position: Number.isFinite(position) && position > 0 ? position : undefined,
+   });
    setPlaying(true);
   } catch (e) {
    setError(String(e));
@@ -54,6 +86,7 @@ export function DlnaPanel({ mountId, path, title }: { mountId: string; path: str
   setError('');
   try {
    await invoke('dlna_control', { device: selected, action });
+   if (action === 'stop') void rememberPosition();
    setPlaying(action === 'play');
   } catch (e) {
    setError(String(e));
@@ -62,10 +95,19 @@ export function DlnaPanel({ mountId, path, title }: { mountId: string; path: str
   }
  };
 
+ // 播放中直接关闭预览面板时，同样记住电视侧进度，下次投放续播。
+ useEffect(() => () => {
+  if (liveRef.current.playing) void rememberPosition();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ }, []);
+
+ // 折叠时返回 null 但组件保持挂载：设备列表、选中态、播放态不丢。
+ if (!open) return null;
+
  return (
   <div className="mt-4 space-y-3 rounded-xl border border-border bg-muted/30 p-3">
    <div className="flex items-center justify-between">
-    <p className="text-sm font-semibold">投屏到电视</p>
+    <p className="text-sm font-semibold">选择设备</p>
     <Button size="sm" variant="outline" disabled={busy} onClick={() => void discover()}>{busy ? '正在搜索…' : '搜索设备'}</Button>
    </div>
    {error && <ErrorMessage error={error} />}

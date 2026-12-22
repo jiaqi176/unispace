@@ -1,10 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Image, StatusBar, StyleSheet, Text, View} from 'react-native';
+import {ActivityIndicator, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {ChevronLeft, Download} from 'lucide-react-native';
 import {Pressable} from './Controls';
 import {DlnaButton, type CastApi} from './Dlna';
-import {MotionModal} from './Motion';
+import {Gesture, GestureDetector} from 'react-native-gesture-handler';
+import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
+import {Entrance, MotionModal, easeOut, useReducedMotion} from './Motion';
 
 type Photo = {name:string; takenAt?:number | null; uri:string; location?:string};
 type PhotoState = {status:'loading'} | {status:'error'; message:string} | {status:'ready'; photo:Photo};
@@ -33,6 +35,8 @@ export function CloudPhotoPreview({target, api, onClose, download, onDownloaded}
         const location = exif?.latitude != null && exif.longitude != null
           ? exif.latitude.toFixed(5) + ', ' + exif.longitude.toFixed(5) : undefined;
         setState({status:'ready', photo:{name, uri:result.content, takenAt:exif?.takenAt, location}});
+      } else if (result.kind === 'large') {
+        setState({status:'error', message:'图片较大，已省略预览，可下载后查看。'});
       } else {
         setState({status:'error', message:'这张图片无法预览。'});
       }
@@ -113,18 +117,18 @@ function PhotoPreview({name, state, onClose, onRetry, onImageError, download, on
           <View style={styles.headerSpacer}/>
         </View>
         <View style={styles.stage}>
-          {photo && <Image accessibilityLabel={name} resizeMode="contain" style={styles.image}
-            source={{uri:photo.uri}} onLoad={() => setDecoded(true)} onError={() => {setDecoded(false); onImageError();}}/>}
+          {photo && <ZoomablePhoto key={photo.uri} uri={photo.uri} name={name}
+            onLoad={() => setDecoded(true)} onError={() => {setDecoded(false); onImageError();}}/>}
           {(state.status === 'loading' || (photo && !decoded)) && <View style={[styles.feedback, styles.loading]} pointerEvents="none" accessibilityLiveRegion="polite">
             <ActivityIndicator color="#FFFFFF"/>
             <Text style={styles.caption}>正在读取预览…</Text>
           </View>}
-          {state.status === 'error' && <View style={styles.feedback} accessibilityLiveRegion="polite">
+          {state.status === 'error' && <Entrance variant="feedback" style={styles.feedback} accessibilityLiveRegion="polite">
             <Text style={styles.caption}>{state.message}</Text>
             <Pressable accessibilityRole="button" onPress={onRetry} style={styles.retry}>
               <Text style={styles.actionText}>重试预览</Text>
             </Pressable>
-          </View>}
+          </Entrance>}
         </View>
         <View style={styles.footer}>
           {cast}
@@ -139,6 +143,29 @@ function PhotoPreview({name, state, onClose, onRetry, onImageError, download, on
       </SafeAreaView>
     </SafeAreaProvider>
   </MotionModal>;
+}
+
+function ZoomablePhoto({uri, name, onLoad, onError}: {uri: string; name: string; onLoad: () => void; onError: () => void}) {
+  const reduce = useReducedMotion();
+  const scale = useSharedValue(1);
+  const start = useSharedValue(1);
+  const zoom = Gesture.Simultaneous(
+    Gesture.Pinch().onStart(() => { start.set(scale.get()); })
+      .onUpdate(event => { scale.set(Math.min(3, Math.max(1, start.get() * event.scale))); }),
+    Gesture.Tap().numberOfTaps(2).onEnd((_event, success) => {
+      if (!success) return;
+      const target = scale.get() > 1 ? 1 : 2;
+      scale.set(reduce ? target : withTiming(target, {duration: 180, easing: easeOut}));
+    }),
+  );
+  const motionStyle = useAnimatedStyle(() => ({transform: [{scale: scale.get()}]}));
+  return <GestureDetector gesture={zoom}>
+    <Animated.View style={styles.image} accessibilityActions={[{name: 'activate', label: '切换图片缩放'}]}
+      onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'activate') scale.set(scale.get() > 1 ? 1 : 2); }}
+      accessible accessibilityRole="image" accessibilityLabel={name}>
+      <Animated.Image resizeMode="contain" style={[styles.image, motionStyle]} source={{uri}} accessible={false} onLoad={onLoad} onError={onError}/>
+    </Animated.View>
+  </GestureDetector>;
 }
 
 const styles = StyleSheet.create({

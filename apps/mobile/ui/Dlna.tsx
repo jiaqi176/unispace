@@ -11,8 +11,11 @@ type Device = {id:string; name:string; address:string};
 type Link = {url:string; mime:string; id:string};
 const dlna = NativeModules.UnispaceDlna as {
   discover:()=>Promise<string>;
-  cast:(id:string, source:string, mime:string, name:string, local:boolean)=>Promise<boolean>;
+  cast:(id:string, source:string, mime:string, name:string, local:boolean, positionSeconds:number)=>Promise<boolean>;
   control:(action:'Play'|'Pause'|'Stop')=>Promise<boolean>;
+  position:()=>Promise<string>;
+  getResume:(key:string)=>Promise<number>;
+  setResume:(key:string, seconds:number)=>Promise<boolean>;
 } | undefined;
 
 export function DlnaButton({target, dark}: {target:Target; dark?:boolean}) {
@@ -37,8 +40,21 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
   const casting = useRef(false);
   const inFlight = useRef(false);
   const release = useRef<null | (()=>Promise<unknown>)>(null);
+  // 断点续播：手机没有本地播放器，进度以电视侧记录为准（停止/关闭面板时记住电视位置）。
+  const resumeKey = 'uri' in target ? `dlna-resume:${target.uri}` : `dlna-resume:${target.mountId}:${target.path}`;
+  const rememberPosition = async () => {
+    try {
+      const [position, duration] = JSON.parse(await dlna!.position()) as [number, number];
+      if (position > 0 && duration > 0 && position + 10 < duration) await dlna!.setResume(resumeKey, position);
+    } catch {
+      // 记录进度失败不影响投屏主流程
+    }
+  };
   const cleanup = async () => {
-    try { if (casting.current) await dlna!.control('Stop'); }
+    try {
+      // 先取电视侧进度再 Stop，避免停止后位置归零。
+      if (casting.current) { await rememberPosition(); await dlna!.control('Stop'); }
+    }
     finally {
       casting.current = false;
       const revoke = release.current;
@@ -81,14 +97,16 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
   async function start(device:Device) {
     await run('正在连接电视…', async () => {
       try {
+        const saved = await dlna!.getResume(resumeKey).catch(() => 0);
+        const position = Number.isFinite(saved) && saved > 0 ? saved : 0;
         if ('uri' in target) {
-          await dlna!.cast(device.id, target.uri, '', target.name, true);
+          await dlna!.cast(device.id, target.uri, '', target.name, true, position);
         } else {
           const {api, mountId, path} = target;
           const link = await api<Link>('/cast/media', {mountId, path, receiver:device.address});
           release.current = () => api('/cast/release', {id:link.id});
           if (!alive.current) return;
-          await dlna!.cast(device.id, link.url, link.mime, target.name, false);
+          await dlna!.cast(device.id, link.url, link.mime, target.name, false, position);
         }
         casting.current = true;
         if (alive.current) { setActive(device); setPaused(false); }

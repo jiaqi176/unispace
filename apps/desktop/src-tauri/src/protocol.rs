@@ -293,6 +293,34 @@ fn share_path_for_net(shared: &Path) -> String {
     }
 }
 
+/// net.exe 等系统工具输出使用控制台代码页（中文系统为 GBK），
+/// 直接按 UTF-8 解码会产生乱码，这里按系统 ANSI 代码页转换。
+#[cfg(windows)]
+fn decode_console_output(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar, MB_ERR_INVALID_CHARS};
+    let length = unsafe {
+        MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0)
+    };
+    if length <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut buffer = vec![0u16; length as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            buffer.as_mut_ptr(),
+            length,
+        )
+    };
+    if written <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    String::from_utf16_lossy(&buffer[..written as usize])
+}
+
 fn run_net(args: &[&str]) -> Result<(), String> {
     let mut command = std::process::Command::new("net");
     command.args(args);
@@ -307,6 +335,9 @@ fn run_net(args: &[&str]) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
     }
+    #[cfg(windows)]
+    let text = format!("{}{}", decode_console_output(&output.stdout), decode_console_output(&output.stderr));
+    #[cfg(not(windows))]
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -1191,7 +1222,7 @@ pub fn system_info(settings: &crate::store::Settings, port: u16, name: &str) -> 
         "davEnabled": config.dav_enabled,
         "smbEnabled": config.smb_enabled,
         "httpsEnabled": config.https_enabled,
-        "httpsFingerprint": certificate_fingerprint(settings),
+        "httpsFingerprint": if config.https_enabled { certificate_fingerprint(settings) } else { None },
         "httpsUrl": format!("https://{host}:{}/api/v1/", port + 2),
         "host": host,
         "disks": entries
@@ -1372,7 +1403,7 @@ pub fn connection_info(settings: &crate::store::Settings, port: u16) -> Value {
         .map(|address| address.ip.to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let config = config(settings);
-    let fingerprint = certificate_fingerprint(settings);
+    let fingerprint = if config.https_enabled { certificate_fingerprint(settings) } else { None };
     json!({
         "davEnabled": config.dav_enabled,
         "smbEnabled": config.smb_enabled,

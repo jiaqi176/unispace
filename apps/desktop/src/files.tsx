@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 're
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
 import { Button, Dialog, ErrorMessage, Input, Page, Select } from './ui';
+import { Fade, Reveal, Stagger, StaggerItem } from './motion';
 import { DlnaPanel } from './dlna';
 
 type Sort = 'mtime' | 'name';
@@ -76,6 +77,7 @@ function FileSymbol({ kind }: { kind: string }) {
 
 function Preview({ mountId, path }: { mountId: string; path: string }) {
   const [imageFailed, setImageFailed] = useState(false);
+  const [castOpen, setCastOpen] = useState(false);
   const result = useQuery({
     queryKey: [...previewKey, mountId, path],
     queryFn: () => fileCall<FilePreview>('preview', { mountId, path }),
@@ -86,16 +88,29 @@ function Preview({ mountId, path }: { mountId: string; path: string }) {
   if (result.isError) return <ErrorMessage error={result.error} retry={() => void result.refetch()} />;
   const preview = result.data;
   const source = preview.kind === 'image' ? preview.content : preview.kind === 'video' ? preview.poster : null;
-  if (imageFailed) return <p role="alert" className="py-6 text-sm">无法显示预览。</p>;
-  if (source) return (
+  if (imageFailed && preview.kind !== 'video') return <p role="alert" className="py-6 text-sm">无法显示预览。</p>;
+  if (source || preview.kind === 'video') return (
     <figure className="space-y-2">
-      <img src={source} alt={basename(path)} className="mx-auto max-h-[60vh] max-w-full rounded-md object-contain" onError={() => setImageFailed(true)} />
+      {(preview.kind === 'image' || preview.kind === 'video') && (
+        <div className="flex items-center justify-end">
+          <Button size="sm" variant="outline" onClick={() => setCastOpen((open) => !open)}>
+            {castOpen ? '收起投屏' : '投屏到电视'}
+          </Button>
+        </div>
+      )}
+      {source && !imageFailed && <img src={source} alt={basename(path)} className="mx-auto max-h-[60vh] max-w-full rounded-md object-contain" onError={() => setImageFailed(true)} />}
+      {imageFailed && <p role="status" className="py-6 text-sm text-muted-foreground">无法生成视频封面。</p>}
       {preview.kind === 'video' && <figcaption className="text-center text-sm text-muted-foreground">视频封面</figcaption>}
-      {(preview.kind === 'image' || preview.kind === 'video') && <DlnaPanel mountId={mountId} path={path} title={basename(path)} />}
+      {(preview.kind === 'image' || preview.kind === 'video') && <DlnaPanel mountId={mountId} path={path} title={basename(path)} open={castOpen} />}
     </figure>
   );
   if (preview.kind === 'text') return <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-muted p-3 text-sm" tabIndex={0}>{preview.content}</pre>;
-  return <p className="py-6 text-sm text-muted-foreground">{preview.kind === 'video' ? '无法生成视频封面。' : preview.kind === 'large' ? '文件超过预览大小限制。' : '此文件格式暂不支持预览。'}</p>;
+  if (preview.kind === 'large') {
+    const extension = (basename(path).split('.').at(-1) ?? '').toLowerCase();
+    const isImage = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(extension);
+    return <p className="py-6 text-sm text-muted-foreground">{isImage ? '图片较大，已省略预览，可在列表中下载后查看。' : '文件较大，已省略预览，可在列表中下载后查看。'}</p>;
+  }
+  return <p className="py-6 text-sm text-muted-foreground">此文件格式暂不支持预览。</p>;
 }
 
 const sortOptions = [['mtime', '修改时间'], ['name', '名称顺序']] as const;
@@ -292,55 +307,57 @@ export default function Files() {
 
         <div aria-busy={pending || refreshing}>
           {readError != null ? <div className="p-4"><ErrorMessage error={readError} retry={() => void (view.trash ? trash.refetch() : mounts.isError ? mounts.refetch() : listing.refetch())} /></div>
-            : pending ? <p role="status" className="px-4 py-10 text-center text-sm text-muted-foreground">{view.trash ? '正在读取回收站…' : searching ? '正在搜索文件…' : '正在读取文件…'}</p>
+            : pending ? <Fade duration={0.2}><p role="status" className="px-4 py-10 text-center text-sm text-muted-foreground">{view.trash ? '正在读取回收站…' : searching ? '正在搜索文件…' : '正在读取文件…'}</p></Fade>
               : view.trash ? (
-                trash.data?.length ? <ul className="divide-y divide-border">
-                  {trash.data.map((item) => <li key={item.id} className="flex items-center gap-3 px-4 py-2.5">
+                trash.data?.length ? <Stagger as="ul" className="divide-y divide-border">
+                  {trash.data.map((item) => <StaggerItem as="li" key={item.id} className="flex items-center gap-3 px-4 py-2.5">
                     <FileSymbol kind="file" />
                     <div className="min-w-0 flex-1 text-sm"><p className="truncate font-medium" title={item.path}>{item.path}</p><p className="truncate text-muted-foreground">{mounts.data?.find((mount) => mount.id === item.mountId)?.name ?? '回收站'}</p></div>
                     <Button type="button" variant="outline" size="sm" disabled={change.isPending} onClick={() => change.mutate({ action: 'restore', id: item.id })}>{restoringId === item.id ? '正在恢复…' : '恢复'}</Button>
-                  </li>)}
-                </ul> : <p className="px-4 py-10 text-center text-sm text-muted-foreground">回收站为空。</p>
-              ) : !selected ? <p className="px-4 py-10 text-center text-sm text-muted-foreground">暂无可用空间。</p>
+                  </StaggerItem>)}
+                </Stagger> : <Fade><p className="px-4 py-10 text-center text-sm text-muted-foreground">回收站为空。</p></Fade>
+              ) : !selected ? <Fade><p className="px-4 py-10 text-center text-sm text-muted-foreground">暂无可用空间。</p></Fade>
                 : displayedItems.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm">
-                    <Icon name={searching ? 'search' : 'folder'} className="size-7 text-muted-foreground" />
-                    <p className="font-medium">{searching ? '未找到匹配的文件。' : '此文件夹为空。'}</p>
-                    {searching ? <p className="text-muted-foreground">试试其他文件名，或切换空间。</p> : writable && <p className="text-muted-foreground">可以在这里新建文件夹。</p>}
-                  </div>
+                  <Fade>
+                    <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm">
+                      <Icon name={searching ? 'search' : 'folder'} className="size-7 text-muted-foreground" />
+                      <p className="font-medium">{searching ? '未找到匹配的文件。' : '此文件夹为空。'}</p>
+                      {searching ? <p className="text-muted-foreground">试试其他文件名，或切换空间。</p> : writable && <p className="text-muted-foreground">可以在这里新建文件夹。</p>}
+                    </div>
+                  </Fade>
                 ) : (
                   <>
                     {!view.grid && <div aria-hidden="true" className={`hidden ${listColumns} items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid`}><span>名称</span><span>大小</span><span>修改时间</span></div>}
-                    <ul className={view.grid ? 'grid grid-cols-[repeat(auto-fill,minmax(min(15rem,100%),1fr))] gap-2 p-3 sm:p-4' : 'divide-y divide-border'}>
+                    <Stagger as="ul" className={view.grid ? 'grid grid-cols-[repeat(auto-fill,minmax(min(15rem,100%),1fr))] gap-2 p-3 sm:p-4' : 'divide-y divide-border'}>
                       {displayedItems.map((item) => {
                         const location = item.relativePath ?? [path, item.name].filter(Boolean).join('/');
                         const size = sizeLabel(item);
                         const subtitle = item.relativePath && item.relativePath !== item.name ? item.relativePath : size;
-                        return <li key={location} className={view.grid ? 'flex min-w-0 items-start gap-1 rounded-lg border border-border p-2 hover:bg-muted/50' : `grid ${listColumns} min-w-0 items-center gap-3 px-4 py-1.5 hover:bg-muted/50`}>
+                        return <StaggerItem as="li" key={location} className={view.grid ? 'flex min-w-0 items-start gap-1 rounded-lg border border-border p-2 hover:bg-muted/50' : `grid ${listColumns} min-w-0 items-center gap-3 px-4 py-1.5 hover:bg-muted/50`}>
                           <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60" disabled={change.isPending} onClick={(event) => item.kind === 'dir' ? openFolder(location) : openModal('preview', location, event)}>
                             <FileSymbol kind={item.kind} />
                             <span className="min-w-0"><span className="block truncate text-sm font-medium" title={item.name}>{item.name}</span><span className={`block truncate text-xs text-muted-foreground ${view.grid || searching ? '' : 'sm:hidden'}`} title={subtitle}>{subtitle}</span></span>
                           </button>
                           {!view.grid && <><span className="hidden text-xs text-muted-foreground sm:block">{size}</span><time className="hidden text-xs text-muted-foreground sm:block" dateTime={item.mtime ? new Date(item.mtime).toISOString() : undefined}>{item.mtime ? dateFormat.format(item.mtime) : '—'}</time></>}
                           {writable && <Button type="button" variant="ghost" size="icon" aria-label={`${item.name}的更多操作`} title="更多操作" disabled={change.isPending} onClick={(event) => openModal('edit', location, event)}><Icon name="more" /></Button>}
-                        </li>;
+                        </StaggerItem>;
                       })}
-                    </ul>
+                    </Stagger>
                   </>
                 )}
-          {!view.trash && !readError && !pending && listing.data?.truncated && <p role="status" className="border-t border-border px-4 py-3 text-sm text-muted-foreground">仅显示部分结果，请缩小搜索范围。</p>}
-          {!view.trash && !searching && !readError && !pending && lastPage > 1 && <nav aria-label="文件分页" className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
+          {!view.trash && !readError && !pending && listing.data?.truncated && <Fade><p role="status" className="border-t border-border px-4 py-3 text-sm text-muted-foreground">仅显示部分结果，请缩小搜索范围。</p></Fade>}
+          {!view.trash && !searching && !readError && !pending && lastPage > 1 && <Fade><nav aria-label="文件分页" className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
             <span className="mr-auto text-sm text-muted-foreground">第 {view.page} / {lastPage} 页</span>
             <Button type="button" variant="outline" size="sm" disabled={view.page <= 1} onClick={() => updateView({ page: view.page - 1 })}>上一页</Button>
             <Button type="button" variant="outline" size="sm" disabled={view.page >= lastPage} onClick={() => updateView({ page: view.page + 1 })}>下一页</Button>
-          </nav>}
+          </nav></Fade>}
         </div>
       </section>
 
-      {notice && <div className="fixed right-4 bottom-4 z-40 max-w-[calc(100%-2rem)] space-y-2 rounded-lg border border-border bg-card p-3 text-sm text-card-foreground shadow-lg">
+      {notice && <Fade duration={0.2} className="fixed right-4 bottom-4 z-40 max-w-[calc(100%-2rem)] space-y-2 rounded-lg border border-border bg-card p-3 text-sm text-card-foreground shadow-lg">
         <div className="flex items-center gap-3"><p role="status">{notice.text}</p>{notice.undoId && <Button type="button" variant="outline" size="sm" disabled={change.isPending} onClick={() => notice.undoId && change.mutate({ action: 'restore', id: notice.undoId, undo: true })}>{restoringId === notice.undoId ? '正在恢复…' : notice.error ? '重试撤销' : '撤销'}</Button>}</div>
         {notice.error != null && <ErrorMessage error={notice.error} />}
-      </div>}
+      </Fade>}
 
       {modal && <Dialog title={modal.kind === 'preview' ? basename(modal.path) : editing ? '文件操作' : '新建文件夹'} description={editing ? modal.path : undefined} onClose={() => { if (!change.isPending) closeModal(); }} busy={modal.kind !== 'preview' && change.isPending}>
         {modal.kind === 'preview' ? <Preview key={`${modal.mountId}:${modal.path}`} mountId={modal.mountId} path={modal.path} /> : (

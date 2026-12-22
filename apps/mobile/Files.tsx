@@ -1,7 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {AppState, BackHandler, FlatList, Image, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Pressable} from './ui/Controls';
-import {Entrance, MotionModal} from './ui/Motion';
+import {Entrance, Fade, MotionModal} from './ui/Motion';
 import {useDialog} from './ui/Dialog';
 import {CloudPhotoPreview} from './ui/PhotoPreview';
 import {DlnaButton} from './ui/Dlna';
@@ -288,10 +288,10 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
       <NoticeText tone="warn">{listError}</NoticeText>
       <Button label="重试读取文件" quiet onPress={()=>refresh(value=>value+1)}/>
     </Notice>}
-    {undo.length>0 && <View style={styles.undoBar}>
+    {undo.length>0 && <Fade duration={160}><View style={styles.undoBar}>
       <Text style={styles.undoText}>已移除 {undo.length} 项</Text>
       <Button label="撤销移除" primary disabled={busy} onPress={undoRemoval}/>
-    </View>}
+    </View></Fade>}
     {trash !== null ? <View style={styles.panel}>
       <View style={styles.actions}>
         <Button label="返回文件" onPress={()=>setTrash(null)}/>
@@ -332,25 +332,25 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
         </View>}
         {mount.perm==='ro' && <View style={styles.permissionNote}><Text style={styles.permissionText}>只读空间 · 可浏览和下载</Text></View>}
         {truncated && search.trim() !== '' && <Text style={styles.caption}>仅显示部分结果，请缩小搜索范围。</Text>}
-        {selecting&&<View style={styles.selectionBar}>
+        {selecting&&<Fade duration={160}><View style={styles.selectionBar}>
           <Text style={styles.selectionText}>已选 {selected.length} 项</Text>
           <View style={styles.actions}>
             <Button label="全选" quiet onPress={()=>setSelected(items.map(keyOf))}/>
             {mount.perm==='rw'&&<Button label="移到回收站" disabled={!selected.length||busy} onPress={removeSelected}/>}
             <Button label="下载所选" primary disabled={!selected.some(id=>items.some(item=>keyOf(item)===id&&item.kind!=='dir'))||busy} onPress={()=>act(async()=>{for(const item of items.filter(entry=>selected.includes(keyOf(entry))&&entry.kind!=='dir'))await download(mount.id,item.relativePath??join(path,item.name),item.name,item.size);showTransfers();setSelected([]);})}/>
           </View>
-        </View>}
+        </View></Fade>}
       </> : loadedRevision !== mountRevision ? <View style={styles.panel}><Text style={styles.caption}>正在读取空间…</Text></View> : mountError ?
         <View style={styles.panel}><Text accessibilityLiveRegion="polite" style={styles.caption}>{mountError}</Text><View style={styles.actions}><Button label="重试" primary onPress={refreshSpaces}/></View></View> : <View style={styles.panel}>
           {mounts.map(value=><Button key={value.id} label={`${value.name}${value.perm === 'ro' ? ' · 只读' : ''}`}
             quiet onPress={()=>{setMountId(value.id); navigate('');}}/>)}
         </View>}
-      {edit && <View style={styles.panel}>
+      {edit && <Fade duration={160}><View style={styles.panel}>
         <TextInput accessibilityLabel={edit.originalPath ? '新名称' : '文件夹名称'} autoFocus value={edit.name}
           onChangeText={name=>setEdit({...edit,name})} style={styles.input} />
         <View style={styles.actions}><Button label="保存" primary disabled={busy || !edit.name.trim()} onPress={save}/>
           <Button label="取消" quiet onPress={()=>setEdit(null)}/></View>
-      </View>}
+      </View></Fade>}
     </>}
   </View>;
 
@@ -361,7 +361,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     style={styles.list} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
     onRefresh={trash === null ? (mount ? ()=>{setRefreshing(true);refreshSpaces();reload();} : ()=>{setRefreshing(true);refreshSpaces();}) : ()=>{setRefreshing(true);act(async ()=>setTrash(await api<Trash[]>('/trash/list'))).finally(()=>setRefreshing(false));}} refreshing={refreshing}
     onEndReached={()=>{if (trash===null && mount && !category && !search.trim() && !loading && items.length > 0 && items.length < total) setPage(number=>number+1);}}
-    ListEmptyComponent={!listError && (mount || trash !== null) ? <View style={styles.empty}><Text style={styles.emptyTitle}>{loading ? '正在读取…' : trash !== null ? '回收站为空' : search.trim() ? '未找到匹配的文件' : category ? '此分类下暂无文件' : '此文件夹为空'}</Text></View> : null}
+    ListEmptyComponent={!listError && (mount || trash !== null) ? <Fade><View style={styles.empty}><Text style={styles.emptyTitle}>{loading ? '正在读取…' : trash !== null ? '回收站为空' : search.trim() ? '未找到匹配的文件' : category ? '此分类下暂无文件' : '此文件夹为空'}</Text></View></Fade> : null}
     renderItem={({item})=>{
       if ('path' in item) return <View style={styles.row}>
         <Tile icon={Trash2}/>
@@ -369,29 +369,31 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
         <Button label="恢复" disabled={busy} onPress={()=>restore(item.id)}/>
       </View>;
       const entryPath = item.relativePath ?? join(path,item.name);
-      return <View style={[styles.row,grid&&styles.gridRow,selected.includes(keyOf(item))&&styles.selectedRow]}>
-        <Pressable accessibilityRole="button" style={[styles.entry,grid&&styles.gridEntry]} onPress={()=>{
-          if (item.kind==='dir') {navigate(entryPath);return;}
-          if (mount) openPreview(item, mount.id, entryPath);
-        }}>
-          <EntryArt api={api} mountId={mount?.id ?? ''} item={item} path={entryPath} grid={grid}/>
-          <View style={styles.entryCopy}>
-            <Text numberOfLines={2} style={styles.label}>{item.name}</Text>
-            <Text style={styles.caption} numberOfLines={2}>
-              {captionFor(item)}
-            </Text>
-          </View>
-        </Pressable>
-        {selecting&&<Button label={selected.includes(keyOf(item))?'已选':'选择'} quiet onPress={()=>setSelected(value=>value.includes(keyOf(item))?value.filter(id=>id!==keyOf(item)):[...value,keyOf(item)])}/>}
-        {!grid && !selecting && item.kind!=='dir' && mount && <Button label="下载" quiet disabled={busy} onPress={()=>act(async ()=>{
-          await download(mount.id,item.relativePath ?? join(path,item.name),item.name,item.size);
-          showTransfers();
-        })}/>}
-        {mount && <View style={grid ? styles.gridMenu : undefined}>
-          <Button label="" accessibilityLabel={`${item.name}的详情`} icon={<Ellipsis size={16} color={colors.ink2}/>} quiet
-            onPress={()=>setDetails({item,mountId:mount.id,path:entryPath})}/>
-        </View>}
-      </View>;
+      return <Fade duration={160}>
+        <View style={[styles.row,grid&&styles.gridRow,selected.includes(keyOf(item))&&styles.selectedRow]}>
+          <Pressable accessibilityRole="button" style={[styles.entry,grid&&styles.gridEntry]} onPress={()=>{
+            if (item.kind==='dir') {navigate(entryPath);return;}
+            if (mount) openPreview(item, mount.id, entryPath);
+          }}>
+            <EntryArt api={api} mountId={mount?.id ?? ''} item={item} path={entryPath} grid={grid}/>
+            <View style={styles.entryCopy}>
+              <Text numberOfLines={2} style={styles.label}>{item.name}</Text>
+              <Text style={styles.caption} numberOfLines={2}>
+                {captionFor(item)}
+              </Text>
+            </View>
+          </Pressable>
+          {selecting&&<Button label={selected.includes(keyOf(item))?'已选':'选择'} quiet onPress={()=>setSelected(value=>value.includes(keyOf(item))?value.filter(id=>id!==keyOf(item)):[...value,keyOf(item)])}/>}
+          {!grid && !selecting && item.kind!=='dir' && mount && <Button label="下载" quiet disabled={busy} onPress={()=>act(async ()=>{
+            await download(mount.id,item.relativePath ?? join(path,item.name),item.name,item.size);
+            showTransfers();
+          })}/>}
+          {mount && <View style={grid ? styles.gridMenu : undefined}>
+            <Button label="" accessibilityLabel={`${item.name}的详情`} icon={<Ellipsis size={16} color={colors.ink2}/>} quiet
+              onPress={()=>setDetails({item,mountId:mount.id,path:entryPath})}/>
+          </View>}
+        </View>
+      </Fade>;
     }}/>
     <MotionModal visible={active && details!==null} transparent onRequestClose={()=>setDetails(null)}>
       {details && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>

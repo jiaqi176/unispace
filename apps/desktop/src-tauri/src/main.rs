@@ -546,6 +546,7 @@ fn main() {
             dlna::discover_dlna,
             dlna::discover_cast_devices,
             dlna::dlna_control,
+            dlna::dlna_position,
             cast_mint
         ])
         .setup(|app| {
@@ -855,7 +856,7 @@ async fn file_action(app: AppHandle, action: String, input: serde_json::Value) -
 }
 
 #[tauri::command]
-fn cast_mint(host: State<'_, Host>, mount_id: String, path: String) -> Result<String, String> {
+fn cast_mint(host: State<'_, Host>, mount_id: String, path: String) -> Result<serde_json::Value, String> {
     let runtime = host.runtime.lock().unwrap();
     let pairing = runtime
         .pairing
@@ -866,7 +867,8 @@ fn cast_mint(host: State<'_, Host>, mount_id: String, path: String) -> Result<St
         .as_ref()
         .map(|service| service.port)
         .unwrap_or(service::FIRST_PORT);
-    cast::mint(&pairing, port, &mount_id, &path)
+    let (url, mime) = cast::mint(&pairing, port, &mount_id, &path)?;
+    Ok(serde_json::json!({ "url": url, "mime": mime }))
 }
 
 #[tauri::command]

@@ -58,7 +58,7 @@ fn resolve_admin(settings: &Settings) -> Result<(String, PathBuf), String> {
     Ok((user_id, settings.root.clone()))
 }
 
-pub fn mint(pairing: &Pairing, port: u16, mount_id: &str, path: &str) -> Result<String, String> {
+pub fn mint(pairing: &Pairing, port: u16, mount_id: &str, path: &str) -> Result<(String, String), String> {
     let settings = pairing.settings.clone();
     let (user_id, _root) = resolve_admin(&settings)?;
     let spaces = Spaces::open(&settings, user_id, true).map_err(|error| error.message())?;
@@ -68,6 +68,16 @@ pub fn mint(pairing: &Pairing, port: u16, mount_id: &str, path: &str) -> Result<
     if !meta.is_file() {
         return Err("只能投放文件。".to_string());
     }
+    // 部分电视（如海信 VIDAA）按 URL 文件扩展名识别媒体类型，缺扩展名时
+    // 渲染端 MediaItem 类型为空、setUri 直接抛异常；因此链接要带上真实扩展名，
+    // 同时记录 MIME 写进 DIDL 元数据，双保险。
+    let mime = crate::protocol::content_type(&absolute).to_string();
+    let suffix = absolute
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| format!(".{ext}"))
+        .unwrap_or_default();
     let mut now = store().lock().unwrap();
     now.retain(|_, target| target.expires_at > Instant::now());
     let token = Uuid::new_v4().simple().to_string();
@@ -87,7 +97,7 @@ pub fn mint(pairing: &Pairing, port: u16, mount_id: &str, path: &str) -> Result<
         .find(|address| address.listening)
         .map(|address| address.ip.to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    Ok(format!("http://{host}:{}/cast/{token}", port))
+    Ok((format!("http://{host}:{}/cast/{token}{suffix}", port), mime))
 }
 
 #[derive(Deserialize)]
@@ -156,7 +166,9 @@ fn lookup_mount(settings: &Settings, user_id: &str, mount_id: &str) -> Option<sp
 }
 
 async fn serve_cast(State(state): State<crate::protocol::DavState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(token): Path<String>, headers: HeaderMap) -> Response {
-    let Some(target) = target(&token) else {
+    // 链接可能带媒体扩展名（电视按扩展名识别类型），token 是纯十六进制，剥掉后缀即可。
+    let token = token.split('.').next().unwrap_or(token.as_str());
+    let Some(target) = target(token) else {
         return (StatusCode::NOT_FOUND, "链接已失效，请在电脑上重新投放。").into_response();
     };
     let settings = state.pairing.settings.clone();

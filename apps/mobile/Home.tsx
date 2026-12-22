@@ -1,7 +1,9 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {RefreshControl, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {useQuery} from '@tanstack/react-query';
+import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 import {Pressable} from './ui/Controls';
+import {Fade, easeOut, SelectionIndicator, useReducedMotion} from './ui/Motion';
 import type {useBackup} from './Backup';
 import {CategoryIcon, Chevron, Tag, TabIcon, Tile, cardShadow, colors, kindIcon} from './Theme';
 
@@ -140,122 +142,142 @@ export default function Home({api, connectionId, hostName, online, backup, recon
   const emptyAction = mode === 'viewed' || own.length > 0 ? '浏览文件' : '去设置备份';
   const emptyPress = mode === 'viewed' || own.length > 0 ? openFiles : openBackup;
 
+  // 备份进度：从 0 平滑增长到当前百分比，与传输中心一致的动效。
+  const progressValue = useSharedValue(0);
+  const reduce = useReducedMotion();
+  useEffect(() => {
+    progressValue.set(reduce ? percent : withTiming(percent, {duration: 400, easing: easeOut}));
+  }, [percent, progressValue, reduce]);
+  const progressFill = useAnimatedStyle(() => ({transformOrigin: 'left center', transform: [{scaleX: progressValue.get() / 100}]}));
+
   return <ScrollView contentContainerStyle={styles.screen} refreshControl={
     <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} colors={[colors.accent]} progressBackgroundColor={colors.cardStrong}/>
   }>
-    <View style={styles.head}>
+    <Fade style={styles.head}>
       <Text accessibilityRole="header" style={styles.title}>家庭云盘</Text>
-    </View>
-    <View style={styles.hostCard}>
-      <Tag label={online ? '已连接' : '离线'} dot tone={online ? 'default' : 'warn'}/>
-      <Text style={styles.hostTitle}>{hostName}</Text>
-      {!online && <View style={styles.offlineRow}>
-        <View style={styles.offlineCopy}>
-          <Text style={styles.cardTitle}>电脑暂时离线</Text>
-          <Text style={styles.copy}>重新连接后即可查看最近记录和文件分类。</Text>
-        </View>
-        <Pressable accessibilityRole="button" onPress={reconnect} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
-          <Text style={styles.smallButtonText}>重新连接</Text>
-        </Pressable>
-      </View>}
-    </View>
-    {online && diskLow && <View style={styles.diskWarnCard} accessibilityRole="alert">
+    </Fade>
+    <Fade delay={30}>
+      <View style={styles.hostCard}>
+        <Tag label={online ? '已连接' : '离线'} dot tone={online ? 'default' : 'warn'}/>
+        <Text style={styles.hostTitle}>{hostName}</Text>
+        {!online && <View style={styles.offlineRow}>
+          <View style={styles.offlineCopy}>
+            <Text style={styles.cardTitle}>电脑暂时离线</Text>
+            <Text style={styles.copy}>重新连接后即可查看最近记录和文件分类。</Text>
+          </View>
+          <Pressable accessibilityRole="button" onPress={reconnect} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
+            <Text style={styles.smallButtonText}>重新连接</Text>
+          </Pressable>
+        </View>}
+      </View>
+    </Fade>
+    {online && diskLow && <Fade delay={60}><View style={styles.diskWarnCard} accessibilityRole="alert">
       <View style={styles.offlineCopy}>
         <Text style={styles.cardTitle}>电脑存储空间不足</Text>
         <Text style={styles.copy}>{`可用空间不足 10%，仅剩 ${sizeLabel(diskLow.free)}。请清理电脑磁盘或联系管理员调整数据目录。`}</Text>
       </View>
-    </View>}
+    </View></Fade>}
     {updateBanner}
 
-    <View style={styles.section}>
-      <View style={styles.sectionHead}>
-        <Text style={styles.sectionTitle}>文件分类</Text>
-        <Pressable accessibilityRole="button" onPress={openFiles} style={styles.link}>
-          <Text style={styles.linkText}>全部文件</Text><Chevron size={16}/>
-        </Pressable>
-      </View>
-      <View style={styles.categoryCard}>
-        {categories.map(item =>
-          <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={!online && item.kind !== 'image'}
-            onPress={() => openCategory(item.kind)} style={({pressed}) => [styles.category, (pressed || (!online && item.kind !== 'image')) && styles.dim]}>
-            <View style={styles.categoryIcon}><CategoryIcon kind={item.kind} size={22}/></View>
-            <Text style={styles.categoryLabel}>{item.label}</Text>
-          </Pressable>)}
-      </View>
-    </View>
-
-    <Pressable accessibilityRole="button" accessibilityLabel="相册备份" onPress={openBackup} style={({pressed}) => [styles.backupCard, pressed && styles.pressed]}>
-      <View style={styles.backupTop}>
-        <View style={styles.backupIcon}><TabIcon name="backup" color={colors.accent} size={20}/></View>
-        <View style={styles.backupCopy}>
-          <View style={styles.backupTitleRow}>
-            <Text style={styles.cardTitle}>相册备份</Text>
-            <Tag label={tagLabel} dot={tagDot} tone={tagTone}/>
-          </View>
-          <Text numberOfLines={2} style={styles.copy}>{summary}</Text>
+    <Fade delay={60}>
+      <View style={styles.section}>
+        <View style={styles.sectionHead}>
+          <Text style={styles.sectionTitle}>文件分类</Text>
+          <Pressable accessibilityRole="button" onPress={openFiles} style={styles.link}>
+            <Text style={styles.linkText}>全部文件</Text><Chevron size={16}/>
+          </Pressable>
         </View>
-        <Chevron/>
-      </View>
-      {own.length > 0 && total > 0 && <View style={styles.progressRow}>
-        <View style={styles.track} accessibilityRole="progressbar" accessibilityLabel="相册备份进度" accessibilityValue={{min: 0, max: 100, now: percent}}>
-          <View style={[styles.fill, {width: `${percent}%`}]}/>
+        <View style={styles.categoryCard}>
+          {categories.map((item, index) =>
+            <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={!online && item.kind !== 'image'}
+              onPress={() => openCategory(item.kind)} style={({pressed}) => [styles.category, (pressed || (!online && item.kind !== 'image')) && styles.dim]}>
+              <Fade delay={80 + index * 30} duration={200}>
+                <View style={styles.categoryIcon}><CategoryIcon kind={item.kind} size={22}/></View>
+              </Fade>
+              <Text style={styles.categoryLabel}>{item.label}</Text>
+            </Pressable>)}
         </View>
-        <Text style={styles.percent}>{percent}%</Text>
-      </View>}
-    </Pressable>
-
-    <View style={styles.recentCard}>
-      <View style={styles.recentHead}>
-        <View style={styles.tabs} accessibilityRole="tablist">
-          {(['viewed', 'saved'] as const).map(key => {
-            const active = mode === key;
-            return <Pressable key={key} accessibilityRole="tab" accessibilityState={{selected: active}} onPress={() => setMode(key)} style={styles.recentTab}>
-              <Text style={[styles.recentTabText, active && styles.recentTabActive]}>{key === 'viewed' ? '最近查看' : '最近保存'}</Text>
-              <View style={[styles.recentUnderline, active && styles.recentUnderlineActive]}/>
-            </Pressable>;
-          })}
-        </View>
-        <Pressable accessibilityRole="button" onPress={openFiles} style={styles.link}>
-          <Text style={styles.linkText}>全部</Text><Chevron size={16}/>
-        </Pressable>
       </View>
+    </Fade>
 
-      {!online ? <View style={styles.stateBox}>
-        <EmptyArt/>
-        <Text style={styles.emptyTitle}>电脑离线</Text>
-        <Text style={styles.emptyCopy}>重新连接后可查看{mode === 'viewed' ? '最近查看' : '最近保存'}。</Text>
-      </View> : recentQuery.isPending ? <View style={styles.stateBox}>
-        <Text style={styles.copy}>正在读取…</Text>
-      </View> : error ? <View style={styles.stateBox}>
-        <Text style={styles.emptyTitle}>暂时无法读取</Text>
-        <Text style={styles.emptyCopy}>{error}</Text>
-        <Pressable accessibilityRole="button" onPress={() => load()} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
-          <Text style={styles.smallButtonText}>重试</Text>
-        </Pressable>
-      </View> : current.length === 0 ? <View style={styles.stateBox}>
-        <EmptyArt/>
-        <Text style={styles.emptyTitle}>{emptyTitle}</Text>
-        <Text style={styles.emptyCopy}>{emptyCopy}</Text>
-        <Pressable accessibilityRole="button" onPress={emptyPress} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
-          <Text style={styles.smallButtonText}>{emptyAction}</Text>
-        </Pressable>
-      </View> : <View style={styles.recentList}>
-        {current.map((item, index) => {
-          const mountId = item.mountId ?? 'personal';
-          const path = item.relativePath ?? item.name;
-          return <Pressable key={`${mountId}:${path}`} accessibilityRole="button"
-            onPress={() => openFile({mountId, path, name: item.name, kind: item.kind, size: item.size, mtime: item.mtime})}
-            style={({pressed}) => [styles.recentRow, index > 0 && styles.recentDivider, pressed && styles.pressed]}>
-            <Tile icon={kindIcon(item.kind)}/>
-            <View style={styles.recentCopy}>
-              <Text numberOfLines={1} style={styles.recentName}>{item.name}</Text>
-              <Text numberOfLines={1} style={styles.recentMeta}>{metaFor(item, mode)}</Text>
+    <Fade delay={90}>
+      <Pressable accessibilityRole="button" accessibilityLabel="相册备份" onPress={openBackup} style={({pressed}) => [styles.backupCard, pressed && styles.pressed]}>
+        <View style={styles.backupTop}>
+          <View style={styles.backupIcon}><TabIcon name="backup" color={colors.accent} size={20}/></View>
+          <View style={styles.backupCopy}>
+            <View style={styles.backupTitleRow}>
+              <Text style={styles.cardTitle}>相册备份</Text>
+              <Tag label={tagLabel} dot={tagDot} tone={tagTone}/>
             </View>
-            <Chevron size={18}/>
-          </Pressable>;
-        })}
-      </View>}
-    </View>
+            <Text numberOfLines={2} style={styles.copy}>{summary}</Text>
+          </View>
+          <Chevron/>
+        </View>
+        {own.length > 0 && total > 0 && <View style={styles.progressRow}>
+          <View style={styles.track} accessibilityRole="progressbar" accessibilityLabel="相册备份进度" accessibilityValue={{min: 0, max: 100, now: percent}}>
+            <Animated.View style={[styles.fill, progressFill]}/>
+          </View>
+          <Text style={styles.percent}>{percent}%</Text>
+        </View>}
+      </Pressable>
+    </Fade>
+
+    <Fade delay={120}>
+      <View style={styles.recentCard}>
+        <View style={styles.recentHead}>
+          <View style={styles.tabs} accessibilityRole="tablist">
+            {(['viewed', 'saved'] as const).map(key => {
+              const active = mode === key;
+              return <Pressable key={key} accessibilityRole="tab" accessibilityState={{selected: active}} onPress={() => setMode(key)} style={styles.recentTab}>
+                <Text style={[styles.recentTabText, active && styles.recentTabActive]}>{key === 'viewed' ? '最近查看' : '最近保存'}</Text>
+                <SelectionIndicator selected={active} style={styles.recentUnderline}/>
+              </Pressable>;
+            })}
+          </View>
+          <Pressable accessibilityRole="button" onPress={openFiles} style={styles.link}>
+            <Text style={styles.linkText}>全部</Text><Chevron size={16}/>
+          </Pressable>
+        </View>
+
+        {!online ? <View style={styles.stateBox}>
+          <EmptyArt/>
+          <Text style={styles.emptyTitle}>电脑离线</Text>
+          <Text style={styles.emptyCopy}>重新连接后可查看{mode === 'viewed' ? '最近查看' : '最近保存'}。</Text>
+        </View> : recentQuery.isPending ? <View style={styles.stateBox}>
+          <Text style={styles.copy}>正在读取…</Text>
+        </View> : error ? <View style={styles.stateBox}>
+          <Text style={styles.emptyTitle}>暂时无法读取</Text>
+          <Text style={styles.emptyCopy}>{error}</Text>
+          <Pressable accessibilityRole="button" onPress={() => load()} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
+            <Text style={styles.smallButtonText}>重试</Text>
+          </Pressable>
+        </View> : current.length === 0 ? <View style={styles.stateBox}>
+          <EmptyArt/>
+          <Text style={styles.emptyTitle}>{emptyTitle}</Text>
+          <Text style={styles.emptyCopy}>{emptyCopy}</Text>
+          <Pressable accessibilityRole="button" onPress={emptyPress} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
+            <Text style={styles.smallButtonText}>{emptyAction}</Text>
+          </Pressable>
+        </View> : <View style={styles.recentList}>
+          {current.map((item, index) => {
+            const mountId = item.mountId ?? 'personal';
+            const path = item.relativePath ?? item.name;
+            return <Fade key={`${mountId}:${path}`} delay={Math.min(index, 6) * 30} duration={180}>
+              <Pressable accessibilityRole="button"
+                onPress={() => openFile({mountId, path, name: item.name, kind: item.kind, size: item.size, mtime: item.mtime})}
+                style={({pressed}) => [styles.recentRow, index > 0 && styles.recentDivider, pressed && styles.pressed]}>
+                <Tile icon={kindIcon(item.kind)}/>
+                <View style={styles.recentCopy}>
+                  <Text numberOfLines={1} style={styles.recentName}>{item.name}</Text>
+                  <Text numberOfLines={1} style={styles.recentMeta}>{metaFor(item, mode)}</Text>
+                </View>
+                <Chevron size={18}/>
+              </Pressable>
+            </Fade>;
+          })}
+        </View>}
+      </View>
+    </Fade>
   </ScrollView>;
 }
 
@@ -298,8 +320,7 @@ const styles = StyleSheet.create({
   recentTab: {alignItems: 'center', gap: 5, paddingTop: 2, minHeight: 34},
   recentTabText: {fontSize: 16.5, fontWeight: '500', color: colors.ink3},
   recentTabActive: {color: colors.ink, fontWeight: '600'},
-  recentUnderline: {width: 18, height: 2.5, borderRadius: 2, backgroundColor: 'transparent'},
-  recentUnderlineActive: {backgroundColor: colors.accent},
+  recentUnderline: {width: 18, height: 2.5, borderRadius: 2, backgroundColor: colors.accent},
   recentList: {marginTop: 6},
   recentRow: {flexDirection: 'row', alignItems: 'center', gap: 11, minHeight: 62, paddingVertical: 9},
   recentDivider: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line},

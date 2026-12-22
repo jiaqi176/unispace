@@ -1,7 +1,7 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {BackHandler, FlatList, Image, NativeModules, StyleSheet, Text, View} from 'react-native';
 import {Pressable} from './ui/Controls';
-import {Entrance, MotionModal} from './ui/Motion';
+import {Entrance, Fade, MotionModal, SelectionIndicator} from './ui/Motion';
 import {Notice, NoticeText, colors} from './Theme';
 import {ChevronLeft, Play, ShieldCheck, SlidersHorizontal} from 'lucide-react-native';
 import AlbumOptions, {defaultOptions, views, types, statuses, type Options} from './ui/AlbumOptions';
@@ -82,10 +82,12 @@ function AlbumGrid<T>({rows, render, onEndReached, onRefresh, refreshing}: {
   return <FlatList style={styles.gridList} data={rows} keyExtractor={row => row.key}
     contentContainerStyle={styles.gridContent} onEndReached={onEndReached} onEndReachedThreshold={0.4}
     onRefresh={onRefresh} refreshing={refreshing}
-    renderItem={({item:row}) => <View style={styles.timelineGroup}>
-      {row.label ? <Text accessibilityRole="header" style={styles.timelineTitle}>{row.label}</Text> : null}
-      <View style={styles.gridRow}>{row.items.map(render)}</View>
-    </View>}/>;
+    renderItem={({item:row}) => <Fade duration={200}>
+      <View style={styles.timelineGroup}>
+        {row.label ? <Text accessibilityRole="header" style={styles.timelineTitle}>{row.label}</Text> : null}
+        <View style={styles.gridRow}>{row.items.map(render)}</View>
+      </View>
+    </Fade>}/>;
 }
 
 export default function Albums({api, model, online, openBackup, back}: {api:Api; model:{local:LocalState; own:Array<{config:{enabled:boolean}}>}; online:boolean; openBackup:()=>void; back:()=>void}) {
@@ -214,7 +216,7 @@ export default function Albums({api, model, online, openBackup, back}: {api:Api;
         const active = scope === key;
         return <Pressable key={key} accessibilityRole="tab" accessibilityState={{selected:active}} onPress={() => setScope(key)} style={styles.scopeTab}>
           <Text style={[styles.scopeText, active && styles.scopeTextActive]}>{label}</Text>
-          <View style={[styles.scopeUnderline, active && styles.scopeUnderlineActive]}/>
+          <SelectionIndicator selected={active} style={styles.scopeUnderline}/>
         </Pressable>;
       })}
       <Text style={styles.optionsSummary}>{[views[options[scope].view], types[options[scope].type], scope === 'local' && local.status !== 'all' ? statuses[local.status] : ''].filter(Boolean).join(' · ')}</Text>
@@ -297,8 +299,7 @@ const styles = StyleSheet.create({
   scopeTab: {alignItems:'center', gap:5, paddingTop:2, minHeight:34},
   scopeText: {fontSize:16.5, fontWeight:'500', color:colors.ink3},
   scopeTextActive: {color:colors.ink, fontWeight:'600'},
-  scopeUnderline: {width:18, height:2.5, borderRadius:2, backgroundColor:'transparent'},
-  scopeUnderlineActive: {backgroundColor:colors.accent},
+  scopeUnderline: {width:18, height:2.5, borderRadius:2, backgroundColor:colors.accent},
   localBar: {flexDirection:'row', alignItems:'center', justifyContent:'space-between', gap:10, flexWrap:'wrap'},
   localStatus: {flex:1, minWidth:140},
   localStatusText: {color:colors.success, fontSize:13.5, fontWeight:'600'},

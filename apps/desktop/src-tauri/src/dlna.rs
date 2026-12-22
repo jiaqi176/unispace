@@ -1,4 +1,4 @@
-﻿use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
@@ -57,11 +57,12 @@ fn http_get(url: &str) -> Result<String, String> {
         .split_once('/')
         .map(|(host, rest)| (host, format!("/{rest}")))
         .unwrap_or((trimmed, "/".to_string()));
-    let host = authority
-        .split_once(':')
-        .map(|(host, _)| host)
-        .unwrap_or(authority);
-    let addrs = (host, 80)
+    // 设备描述通常挂在非 80 端口（如电视的随机高位端口），必须沿用 URL 里的端口。
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, port.parse().unwrap_or(80)),
+        None => (authority, 80),
+    };
+    let addrs = (host, port)
         .to_socket_addrs()
         .map_err(|_| format!("无法解析设备地址 {host}"))?
         .collect::<Vec<_>>();
@@ -98,12 +99,12 @@ fn http_get(url: &str) -> Result<String, String> {
     Err(last_error)
 }
 
-fn local_ipv4_interfaces() -> Vec<Ipv4Addr> {
+fn local_ipv4_interfaces() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|adapter| match adapter.addr {
-            if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => Some(v4.ip),
+            if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => Some((v4.ip, v4.netmask)),
             _ => None,
         })
         .collect()
@@ -113,7 +114,14 @@ fn search_socket(interface: Ipv4Addr) -> Option<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
     socket.set_reuse_address(true).ok()?;
     socket.set_nonblocking(true).ok()?;
-    socket.bind(&socket2::SockAddr::from(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))).ok()?;
+    // UPnP control points listen on UDP/1900 for SSDP responses. Many TVs ignore
+    // searches sent from an ephemeral source port.
+    socket.bind(&socket2::SockAddr::from(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 1900)))).ok()?;
+    // 必须加入 SSDP 组播组（IGMP membership），否则系统不会把组播的 ssdp:alive 公告投递给本套接字，
+    // 只设置发送网卡是收不到公告的。
+    socket
+        .join_multicast_v4(&Ipv4Addr::new(239, 255, 255, 250), &interface)
+        .ok()?;
     socket.set_multicast_if_v4(&interface).ok()?;
     socket.set_multicast_ttl_v4(2).ok()?;
     socket.set_multicast_loop_v4(true).ok()?;
@@ -134,20 +142,17 @@ fn search_messages() -> Vec<String> {
     messages
 }
 
-fn unicast_targets(interfaces: &[Ipv4Addr]) -> Vec<SocketAddr> {
+fn unicast_targets(interfaces: &[(Ipv4Addr, Ipv4Addr)]) -> Vec<SocketAddr> {
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
-    for interface in interfaces {
+    for (interface, netmask) in interfaces {
         if interface.is_loopback() {
             continue;
         }
-        for host in 1..=254_u8 {
-            let candidate = Ipv4Addr::new(
-                interface.octets()[0],
-                interface.octets()[1],
-                interface.octets()[2],
-                host,
-            );
+        let network = u32::from(*interface) & u32::from(*netmask);
+        let broadcast = network | !u32::from(*netmask);
+        for host in network.saturating_add(1)..broadcast {
+            let candidate = Ipv4Addr::from(host);
             if candidate == *interface || !seen.insert(candidate) {
                 continue;
             }
@@ -178,10 +183,23 @@ fn collect_renderer(xml: &str, location: &str) -> Option<DlnaDevice> {
     let control_start = xml.find("urn:schemas-upnp-org:service:AVTransport:1")?;
     let control_offset = xml[control_start..].find("<controlURL>")?;
     let control = tag(&xml[control_start + control_offset..], "controlURL")?;
-    let base = location.rsplit_once('/').map(|(prefix, _)| prefix).unwrap_or(location);
+    // 相对地址优先按 URLBase 解析：部分电视（如海信）的 URLBase 与描述文件所在目录不同，
+    // 按 location 目录拼接会得到错误路径，设备会返回 400。
+    let base = tag(xml, "URLBase")
+        .filter(|value| value.starts_with("http"))
+        .unwrap_or_else(|| {
+            location
+                .rsplit_once('/')
+                .map(|(prefix, _)| prefix)
+                .unwrap_or(location)
+                .to_string()
+        });
+    let base = base.trim_end_matches('/');
     let friendly = tag(xml, "friendlyName").unwrap_or_else(|| "DLNA 设备".into());
+    // 设备身份优先用 UDN（UUID）：LOCATION 带端口，电视重启换端口后旧 id 会失效、选中态丢失。
+    let id = tag(xml, "UDN").unwrap_or_else(|| location.to_string());
     Some(DlnaDevice {
-        id: location.to_string(),
+        id,
         name: friendly,
         location: location.to_string(),
         control_url: if control.starts_with("http") {
@@ -196,7 +214,7 @@ fn browse_mdns() -> Vec<CastDevice> {
     let Ok(daemon) = ServiceDaemon::new() else {
         return Vec::new();
     };
-    for ip in local_ipv4_interfaces() {
+    for (ip, _) in local_ipv4_interfaces() {
         let _ = daemon.enable_interface(IfKind::Addr(std::net::IpAddr::V4(ip)));
     }
     let mut receivers = Vec::new();
@@ -261,7 +279,7 @@ pub fn scan_renderers() -> Vec<DlnaDevice> {
         return Vec::new();
     }
     let mut sockets = Vec::new();
-    for interface in &interfaces {
+    for (interface, _) in &interfaces {
         if let Some(socket) = search_socket(*interface) {
             sockets.push(socket);
         }
@@ -271,7 +289,9 @@ pub fn scan_renderers() -> Vec<DlnaDevice> {
     }
     let messages = search_messages();
     let unicast_targets = unicast_targets(&interfaces);
-    let deadline = Instant::now() + Duration::from_millis(3200);
+    // 部分电视不回复 M-SEARCH，只周期性发送 ssdp:alive 公告（实测约 4 秒一次），
+    // 窗口需要覆盖至少一个公告周期。
+    let deadline = Instant::now() + Duration::from_millis(5600);
     let mut sent_at = Instant::now();
     let mut devices: Vec<DlnaDevice> = Vec::new();
     let mut locations = HashSet::new();
@@ -291,7 +311,21 @@ pub fn scan_renderers() -> Vec<DlnaDevice> {
         for socket in &sockets {
             while let Ok((size, _peer)) = socket.recv_from(&mut buffer) {
                 let response = String::from_utf8_lossy(&buffer[..size]);
-                let Some(location) = parse_location(&response) else {
+                let is_renderer_announcement = response.starts_with("NOTIFY * HTTP/1.1")
+                    && response.lines().any(|line| {
+                        line.trim().eq_ignore_ascii_case("NT: upnp:rootdevice")
+                            || line.trim().eq_ignore_ascii_case(
+                                "NT: urn:schemas-upnp-org:device:MediaRenderer:1",
+                            )
+                    });
+                if response.contains("NTS: ssdp:byebye") {
+                    continue;
+                }
+                let location = parse_location(&response);
+                if !is_renderer_announcement && location.is_none() {
+                    continue;
+                }
+                let Some(location) = location else {
                     continue;
                 };
                 if !locations.insert(location.clone()) {
@@ -330,7 +364,15 @@ pub fn discover_cast_devices() -> Result<Vec<CastDevice>, String> {
     Ok(browse_mdns())
 }
 
-fn soap(dlna_device: &DlnaDevice, action: &str, body: &str) -> Result<(), String> {
+fn fault_detail(response: &str) -> Option<String> {
+    // 设备拒绝指令时 SOAP Fault 里带有真实原因（如海信的 UPnPError 描述），
+    // 透传给前端比泛化提示更利于排障。
+    tag(response, "faultstring")
+        .or_else(|| tag(response, "errorDescription"))
+        .filter(|value| !value.is_empty())
+}
+
+fn soap_request(dlna_device: &DlnaDevice, action: &str, body: &str) -> Result<String, String> {
     let trimmed = dlna_device
         .control_url
         .strip_prefix("http://")
@@ -339,11 +381,12 @@ fn soap(dlna_device: &DlnaDevice, action: &str, body: &str) -> Result<(), String
         .split_once('/')
         .map(|(host, rest)| (host, format!("/{rest}")))
         .unwrap_or((trimmed, "/".to_string()));
-    let host = authority
-        .split_once(':')
-        .map(|(host, _)| host)
-        .unwrap_or(authority);
-    let addrs = (host, 80)
+    // 控制地址同样可能带非 80 端口，必须沿用 URL 里的端口。
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, port.parse().unwrap_or(80)),
+        None => (authority, 80),
+    };
+    let addrs = (host, port)
         .to_socket_addrs()
         .map_err(|_| format!("无法解析设备地址 {host}"))?
         .collect::<Vec<_>>();
@@ -371,10 +414,16 @@ fn soap(dlna_device: &DlnaDevice, action: &str, body: &str) -> Result<(), String
         let mut response = String::new();
         stream.read_to_string(&mut response).ok();
         if response.starts_with("HTTP/1.1 2") || response.starts_with("HTTP/1.0 2") {
-            return Ok(());
+            // 个别设备 2xx 响应里仍携带 SOAP Fault
+            if let Some(detail) = fault_detail(&response) {
+                return Err(format!("设备拒绝了指令：{detail}"));
+            }
+            return Ok(response);
         }
         if response.is_empty() {
             last_error = "空响应".into();
+        } else if let Some(detail) = fault_detail(&response) {
+            last_error = format!("设备拒绝了指令：{detail}");
         } else {
             last_error = "设备拒绝了指令".into();
         }
@@ -382,15 +431,28 @@ fn soap(dlna_device: &DlnaDevice, action: &str, body: &str) -> Result<(), String
     Err(last_error)
 }
 
-fn didl_metadata(uri: &str, title: Option<&str>) -> String {
-    let mime = match uri.rsplit_once('.').map(|(_, ext)| ext.to_lowercase()) {
-        Some(ext) if ["mp4", "m4v"].contains(&ext.as_str()) => "video/mp4".to_string(),
-        Some(ext) if ["mkv", "ts", "flv", "wmv"].contains(&ext.as_str()) => "video/x-matroska".to_string(),
-        Some(ext) if ["jpg", "jpeg"].contains(&ext.as_str()) => "image/jpeg".to_string(),
-        Some(ext) if ext == "png" => "image/png".to_string(),
-        Some(ext) if ["heic", "heif"].contains(&ext.as_str()) => "image/heic".to_string(),
-        _ => "application/octet-stream".to_string(),
-    };
+fn soap(dlna_device: &DlnaDevice, action: &str, body: &str) -> Result<(), String> {
+    soap_request(dlna_device, action, body).map(|_| ())
+}
+
+fn resolve_mime(uri: &str, mime_hint: Option<&str>) -> String {
+    // 优先使用调用方给出的真实 MIME（投放链接本身不带扩展名），其次退回按 URL 扩展名推断。
+    mime_hint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| match uri.rsplit_once('.').map(|(_, ext)| ext.to_lowercase()) {
+            Some(ext) if ["mp4", "m4v"].contains(&ext.as_str()) => "video/mp4".to_string(),
+            Some(ext) if ["mkv", "ts", "flv", "wmv"].contains(&ext.as_str()) => "video/x-matroska".to_string(),
+            Some(ext) if ["jpg", "jpeg"].contains(&ext.as_str()) => "image/jpeg".to_string(),
+            Some(ext) if ext == "png" => "image/png".to_string(),
+            Some(ext) if ["heic", "heif"].contains(&ext.as_str()) => "image/heic".to_string(),
+            _ => "application/octet-stream".to_string(),
+        })
+}
+
+fn didl_metadata(uri: &str, title: Option<&str>, mime_hint: Option<&str>) -> String {
+    let mime = resolve_mime(uri, mime_hint);
     let protocol = if mime.starts_with("image/") {
         "http-get:*:*:*".to_string()
     } else {
@@ -400,16 +462,27 @@ fn didl_metadata(uri: &str, title: Option<&str>) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("家庭云空间");
+    // 部分电视（海信 VIDAA）的 DIDLParser 按 upnp:class 判定媒体类型，
+    // 缺失时 MediaItem 类型为空、setUri 抛异常导致无法装载。
+    let class = if mime.starts_with("video/") {
+        "object.item.videoItem.movie"
+    } else if mime.starts_with("audio/") {
+        "object.item.audioItem.musicTrack"
+    } else {
+        "object.item.imageItem"
+    };
     format!(
         "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">\
             <item id=\"0\" parentID=\"-1\" restricted=\"0\">\
                 <dc:title>{}</dc:title>\
+                <upnp:class>{}</upnp:class>\
                 <upnp:albumArtURI></upnp:albumArtURI>\
                 <upnp:artist>家庭云空间</upnp:artist>\
                 <res protocolInfo=\"{}\">{}</res>\
             </item>\
         </DIDL-Lite>",
         escape_xml(title),
+        class,
         protocol,
         uri
     )
@@ -422,36 +495,107 @@ fn escape_xml(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn seek_body(position: u64) -> String {
+    // REL_TIME 必须是 HH:MM:SS：小时位不能丢，否则超过 1 小时的素材续播位置会错。
+    format!(
+        "<u:Seek xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{}:{:02}:{:02}</Target></u:Seek>",
+        position / 3600,
+        (position % 3600) / 60,
+        position % 60
+    )
+}
+
+fn parse_rel_time(value: &str) -> u64 {
+    let parts: Vec<&str> = value.split(':').collect();
+    if parts.len() != 3 {
+        return 0;
+    }
+    parts[0].parse().unwrap_or(0) * 3600
+        + parts[1].parse().unwrap_or(0) * 60
+        + parts[2].parse().unwrap_or(0)
+}
+
+#[tauri::command]
+pub fn dlna_position(device: DlnaDevice) -> Result<(u64, u64), String> {
+    let info = soap_request(
+        &device,
+        "GetPositionInfo",
+        "<u:GetPositionInfo xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID></u:GetPositionInfo>",
+    )?;
+    Ok((
+        tag(&info, "RelTime").map(|value| parse_rel_time(&value)).unwrap_or(0),
+        tag(&info, "TrackDuration").map(|value| parse_rel_time(&value)).unwrap_or(0),
+    ))
+}
+
 #[tauri::command]
 pub fn dlna_control(
     device: DlnaDevice,
     action: String,
     uri: Option<String>,
     title: Option<String>,
+    mime: Option<String>,
     position: Option<u64>,
 ) -> Result<(), String> {
     let position = position.unwrap_or(0);
+    if action == "set_uri" {
+        let uri = uri.ok_or_else(|| "缺少媒体地址".to_string())?;
+        // 投屏前先做本地校验、失败早报（借鉴 TVBox 的 supportsDlna：不支持的媒体不碰网络）。
+        if !uri.starts_with("http://") {
+            return Err("投屏地址需要是局域网 HTTP 直链。".into());
+        }
+        let resolved_mime = resolve_mime(&uri, mime.as_deref());
+        if !["video/", "audio/", "image/"]
+            .iter()
+            .any(|prefix| resolved_mime.starts_with(prefix))
+        {
+            return Err("该媒体类型暂不支持投屏。".into());
+        }
+        let body = format!(
+            "<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><CurrentURI>{}</CurrentURI><CurrentURIMetaData>{}</CurrentURIMetaData></u:SetAVTransportURI>",
+            uri,
+            escape_xml(&didl_metadata(&uri, title.as_deref(), Some(&resolved_mime)))
+        );
+        soap(&device, "SetAVTransportURI", &body)?;
+        // 电视收到 SetAVTransportURI 后只装载媒体、不会自动起播。
+        // 借鉴 TVBox 的回调链：先确认装载完成再 Play；用 GetPositionInfo 的 TrackURI
+        // 轮询确认，盲等 300ms 只作超时兜底，避免对装载慢的设备起播过早。
+        let mut loaded = false;
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(400));
+            if let Ok(info) = soap_request(
+                &device,
+                "GetPositionInfo",
+                "<u:GetPositionInfo xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID></u:GetPositionInfo>",
+            ) {
+                if tag(&info, "TrackURI").as_deref() == Some(uri.as_str()) {
+                    loaded = true;
+                    break;
+                }
+            }
+        }
+        if !loaded {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        soap(
+            &device,
+            "Play",
+            "<u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><Speed>1</Speed></u:Play>",
+        )?;
+        // 断点续播：带进度投放时补一条 Seek；Seek 失败不影响已起播的播放（借鉴 TVBox 容错）。
+        if position > 0 {
+            let _ = soap(&device, "Seek", &seek_body(position));
+        }
+        return Ok(());
+    }
     let body = match action.as_str() {
         "play" => "<u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><Speed>1</Speed></u:Play>".to_string(),
         "pause" => "<u:Pause xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID></u:Pause>".to_string(),
         "stop" => "<u:Stop xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID></u:Stop>".to_string(),
-        "seek" => format!(
-            "<u:Seek xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>00:{:02}:{:02}</Target></u:Seek>",
-            (position / 60) % 60,
-            position % 60
-        ),
-        "set_uri" => {
-            let uri = uri.ok_or_else(|| "缺少媒体地址".to_string())?;
-            format!(
-                "<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><CurrentURI>{}</CurrentURI><CurrentURIMetaData>{}</CurrentURIMetaData></u:SetAVTransportURI>",
-                uri,
-                escape_xml(&didl_metadata(&uri, title.as_deref()))
-            )
-        }
+        "seek" => seek_body(position),
         _ => return Err("未知操作".into()),
     };
     let soap_action = match action.as_str() {
-        "set_uri" => "SetAVTransportURI",
         "seek" => "Seek",
         other => other,
     };

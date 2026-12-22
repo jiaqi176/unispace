@@ -1,4 +1,5 @@
 import React from 'react';
+import {Entrance} from './ui/Motion';
 import {Image, StyleSheet, Text, View} from 'react-native';
 import {Archive, ArrowDownToLine, ChevronRight, Files, File, FileText, House, Images, MonitorSmartphone, Music, Video, type LucideIcon} from 'lucide-react-native';
 
@@ -56,7 +57,7 @@ export function Ambient() {
 }
 
 export function Notice({children, tone = 'info'}: {children: React.ReactNode; tone?: 'info' | 'warn'}) {
-  return <View accessibilityLiveRegion="polite" style={[styles.notice, tone === 'warn' && styles.noticeWarn]}>{children}</View>;
+  return <Entrance variant="feedback" accessibilityLiveRegion="polite" style={[styles.notice, tone === 'warn' && styles.noticeWarn]}>{children}</Entrance>;
 }
 
 export function NoticeText({children, tone = 'info'}: {children: React.ReactNode; tone?: 'info' | 'warn'}) {

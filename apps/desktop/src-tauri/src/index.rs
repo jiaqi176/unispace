@@ -208,26 +208,41 @@ fn sync_source(settings: &Settings, scope: &str, mount_id: &str, root: &Path) {
             break;
         }
     }
-    let Ok(tx) = db.transaction() else {
-        return;
-    };
-    if tx
-        .execute(
-            "DELETE FROM file_index WHERE scope=?1 AND mount_id=?2",
-            params![scope, mount_id],
-        )
-        .is_err()
-    {
-        return;
-    }
-    if let Ok(mut insert) = tx.prepare(
-        "INSERT OR REPLACE INTO file_index (scope,mount_id,rel_path,name,kind,size,mtime) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-    ) {
-        for (rel, name, kind, size, mtime) in entries {
-            let _ = insert.execute(params![scope, mount_id, rel, name, kind, size, mtime]);
+    // 分批提交写事务：避免单次事务长时间持有数据库写锁，
+    // 导致备份/重扫期间前台预览、列表等请求排队超时。
+    // 中途失败时索引暂不完整，下一次同步会整体重建，可自行恢复。
+    const BATCH_SIZE: usize = 5000;
+    let mut batches = entries.chunks(BATCH_SIZE);
+    let mut first = true;
+    loop {
+        let Ok(tx) = db.transaction() else { return };
+        if first {
+            if tx
+                .execute(
+                    "DELETE FROM file_index WHERE scope=?1 AND mount_id=?2",
+                    params![scope, mount_id],
+                )
+                .is_err()
+            {
+                return;
+            }
+            first = false;
+        }
+        let Some(batch) = batches.next() else {
+            let _ = tx.commit();
+            return;
+        };
+        if let Ok(mut insert) = tx.prepare(
+            "INSERT OR REPLACE INTO file_index (scope,mount_id,rel_path,name,kind,size,mtime) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        ) {
+            for (rel, name, kind, size, mtime) in batch {
+                let _ = insert.execute(params![scope, mount_id, rel, name, kind, size, mtime]);
+            }
+        }
+        if tx.commit().is_err() {
+            return;
         }
     }
-    let _ = tx.commit();
 }
 
 #[cfg(windows)]
