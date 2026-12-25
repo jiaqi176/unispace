@@ -1,7 +1,7 @@
 import React from 'react';
 import {Entrance} from './ui/Motion';
 import {Image, StyleSheet, Text, View} from 'react-native';
-import {Archive, ArrowDownToLine, ChevronRight, Files, File, FileText, House, Images, MonitorSmartphone, Music, Video, type LucideIcon} from 'lucide-react-native';
+import {AnimatedIcon, type AnimatedIconName} from './ui/animated-icon';
 
 export const colors = {
   ambient: '#EDF0F3',
@@ -73,38 +73,42 @@ export function Tag({label, dot = false, tone = 'default'}: {label: string; dot?
   );
 }
 
+// 箭头：作为「进入下一层」的指引，跟随所在行的按下反馈播放。
 export function Chevron({color = colors.ink4, size = 20}: {color?: string; size?: number}) {
-  return <ChevronRight aria-hidden color={color} size={size} strokeWidth={1.8}/>;
+  return <AnimatedIcon name="chevronRight" color={color} size={size}/>;
 }
 
-export const kindIcon = (kind: string): LucideIcon => {
-  if (kind === 'dir') return Files;
-  if (kind === 'image') return Images;
-  if (kind === 'video') return Video;
-  if (kind === 'doc') return FileText;
-  if (kind === 'audio') return Music;
-  if (kind === 'archive') return Archive;
-  return File;
+// 文件类型 → 动态图标名。列表行与卡片按类型显示，按下时播放一次。
+export const kindIcon = (kind: string): AnimatedIconName => {
+  if (kind === 'dir') return 'folder';
+  if (kind === 'image') return 'image';
+  if (kind === 'video') return 'video';
+  if (kind === 'doc') return 'fileText';
+  if (kind === 'audio') return 'music';
+  if (kind === 'archive') return 'archive';
+  return 'file';
 };
 
-const tabIcons: Record<'home' | 'files' | 'backup' | 'transfers' | 'mine', LucideIcon> = {home: House, files: Files, backup: Images, transfers: ArrowDownToLine, mine: MonitorSmartphone};
+const tabIcons: Record<'home' | 'files' | 'backup' | 'transfers' | 'mine', AnimatedIconName> = {
+  home: 'home', files: 'folder', backup: 'image', transfers: 'download', mine: 'monitor',
+};
 
+// 底部标签图标：切换标签时由外层 Pressable 触发按下播放。
 export function TabIcon({name, color, size = 20}: {name: 'home' | 'files' | 'backup' | 'transfers' | 'mine'; color: string; size?: number}) {
-  const Icon = tabIcons[name];
-  return <Icon aria-hidden color={color} size={size} strokeWidth={1.7}/>;
+  return <AnimatedIcon name={tabIcons[name]} color={color} size={size}/>;
 }
 
 export function CategoryIcon({kind, size = 22, color = colors.accentStrong}: {kind: string; size?: number; color?: string}) {
-  const Icon = kindIcon(kind);
-  return <Icon aria-hidden color={color} size={size} strokeWidth={1.7}/>;
+  return <AnimatedIcon name={kindIcon(kind)} color={color} size={size}/>;
 }
 
-export function Mark({icon: Icon}: {icon?: LucideIcon}) {
-  return <View style={styles.mark}>{Icon ? <Icon aria-hidden color={colors.accent} size={22} strokeWidth={1.7}/> : null}</View>;
+// 容器图标：Mark/Tile 是带边框的方形底座，内部图标随按下播放。
+export function Mark({icon}: {icon?: AnimatedIconName}) {
+  return <View style={styles.mark}>{icon ? <AnimatedIcon name={icon} color={colors.accent} size={22}/> : null}</View>;
 }
 
-export function Tile({icon: Icon}: {icon?: LucideIcon}) {
-  return <View style={styles.tile}>{Icon ? <Icon aria-hidden color={colors.accent} size={18} strokeWidth={1.7}/> : null}</View>;
+export function Tile({icon}: {icon?: AnimatedIconName}) {
+  return <View style={styles.tile}>{icon ? <AnimatedIcon name={icon} color={colors.accent} size={18}/> : null}</View>;
 }
 
 const styles = StyleSheet.create({

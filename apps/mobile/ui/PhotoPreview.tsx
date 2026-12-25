@@ -1,7 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
-import {ChevronLeft, Download} from 'lucide-react-native';
+import {AnimatedIcon} from './animated-icon';
 import {Pressable} from './Controls';
 import {DlnaButton, type CastApi} from './Dlna';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
@@ -106,7 +106,7 @@ function PhotoPreview({name, state, onClose, onRetry, onImageError, download, on
         <StatusBar barStyle="light-content"/>
         <View style={styles.header}>
           <Pressable accessibilityRole="button" accessibilityLabel="关闭" onPress={close} style={styles.close}>
-            <ChevronLeft color="#FFFFFF" size={28} strokeWidth={1.7}/>
+            <AnimatedIcon name="chevronLeft" color="#FFFFFF" size={28}/>
           </Pressable>
           <View style={styles.title}>
             <Text accessibilityRole="header" numberOfLines={2} style={styles.heading}>
@@ -136,7 +136,7 @@ function PhotoPreview({name, state, onClose, onRetry, onImageError, download, on
           {downloadError !== '' && <Text accessibilityLiveRegion="polite" style={styles.error}>{downloadError}</Text>}
           {download && <Pressable accessibilityRole="button" accessibilityLabel="下载文件" disabled={downloading || state.status === 'loading'}
             style={({pressed}) => [styles.action, (pressed || downloading || state.status === 'loading') && styles.dim]} onPress={save}>
-            {downloading ? <ActivityIndicator color="#FFFFFF"/> : <Download color="#FFFFFF" size={23} strokeWidth={1.7}/>}
+            {downloading ? <ActivityIndicator color="#FFFFFF"/> : <AnimatedIcon name="download" color="#FFFFFF" size={23}/>}
             <Text style={styles.actionText}>{downloading ? '正在下载…' : '下载文件'}</Text>
           </Pressable>}
         </View>
@@ -149,21 +149,71 @@ function ZoomablePhoto({uri, name, onLoad, onError}: {uri: string; name: string;
   const reduce = useReducedMotion();
   const scale = useSharedValue(1);
   const start = useSharedValue(1);
+  const x = useSharedValue(0);
+  const y = useSharedValue(0);
+  const width = useSharedValue(0);
+  const height = useSharedValue(0);
+  const imageWidth = useSharedValue(0);
+  const imageHeight = useSharedValue(0);
+  const pinchX = useSharedValue(0);
+  const pinchY = useSharedValue(0);
+  const clamp = (offset: number, viewport: number, image: number, fit: number, factor: number) => {
+    'worklet';
+    const limit = Math.max(0, (image * fit * factor - viewport) / 2);
+    return Math.max(-limit, Math.min(limit, offset));
+  };
+  const move = (nextX: number, nextY: number, factor: number) => {
+    'worklet';
+    const w = width.get(), h = height.get(), iw = imageWidth.get(), ih = imageHeight.get();
+    const fit = iw > 0 && ih > 0 ? Math.min(w / iw, h / ih) : 0;
+    x.set(clamp(nextX, w, iw, fit, factor));
+    y.set(clamp(nextY, h, ih, fit, factor));
+  };
   const zoom = Gesture.Simultaneous(
-    Gesture.Pinch().onStart(() => { start.set(scale.get()); })
-      .onUpdate(event => { scale.set(Math.min(3, Math.max(1, start.get() * event.scale))); }),
+    Gesture.Pinch().onStart(event => {
+      start.set(scale.get());
+      pinchX.set((event.focalX - width.get() / 2 - x.get()) / start.get());
+      pinchY.set((event.focalY - height.get() / 2 - y.get()) / start.get());
+    }).onUpdate(event => {
+      const factor = Math.min(3, Math.max(1, start.get() * event.scale));
+      scale.set(factor);
+      move(event.focalX - width.get() / 2 - pinchX.get() * factor,
+        event.focalY - height.get() / 2 - pinchY.get() * factor, factor);
+    }),
+    Gesture.Pan().maxPointers(1).onChange(event => {
+      if (event.numberOfPointers === 1 && scale.get() > 1) {
+        move(x.get() + event.changeX, y.get() + event.changeY, scale.get());
+      }
+    }),
     Gesture.Tap().numberOfTaps(2).onEnd((_event, success) => {
       if (!success) return;
       const target = scale.get() > 1 ? 1 : 2;
-      scale.set(reduce ? target : withTiming(target, {duration: 180, easing: easeOut}));
+      const timing = {duration: 180, easing: easeOut};
+      scale.set(reduce ? target : withTiming(target, timing));
+      x.set(reduce ? 0 : withTiming(0, timing));
+      y.set(reduce ? 0 : withTiming(0, timing));
     }),
   );
-  const motionStyle = useAnimatedStyle(() => ({transform: [{scale: scale.get()}]}));
+  const motionStyle = useAnimatedStyle(() => ({transform: [{translateX: x.get()}, {translateY: y.get()}, {scale: scale.get()}]}));
   return <GestureDetector gesture={zoom}>
-    <Animated.View style={styles.image} accessibilityActions={[{name: 'activate', label: '切换图片缩放'}]}
-      onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'activate') scale.set(scale.get() > 1 ? 1 : 2); }}
-      accessible accessibilityRole="image" accessibilityLabel={name}>
-      <Animated.Image resizeMode="contain" style={[styles.image, motionStyle]} source={{uri}} accessible={false} onLoad={onLoad} onError={onError}/>
+    <Animated.View style={[styles.image, styles.imageViewport]} onLayout={({nativeEvent: {layout}}) => {
+      width.set(layout.width);
+      height.set(layout.height);
+      x.set(0);
+      y.set(0);
+    }} accessibilityActions={[{name: 'activate', label: '切换图片缩放'}]}
+      onAccessibilityAction={event => {
+        if (event.nativeEvent.actionName !== 'activate') return;
+        scale.set(scale.get() > 1 ? 1 : 2);
+        x.set(0);
+        y.set(0);
+      }} accessible accessibilityRole="image" accessibilityLabel={name}>
+      <Animated.Image resizeMode="contain" style={[styles.image, motionStyle]} source={{uri}} accessible={false}
+        onLoad={event => {
+          imageWidth.set(event.nativeEvent.source.width);
+          imageHeight.set(event.nativeEvent.source.height);
+          onLoad();
+        }} onError={onError}/>
     </Animated.View>
   </GestureDetector>;
 }
@@ -178,6 +228,7 @@ const styles = StyleSheet.create({
   time:{color:'#DDDFE3', fontSize:14, fontVariant:['tabular-nums']},
   stage:{flex:1, alignItems:'center', justifyContent:'center'},
   image:{width:'100%', height:'100%'},
+  imageViewport:{overflow:'hidden'},
   feedback:{maxWidth:340, paddingHorizontal:24, alignItems:'center', gap:12},
   loading:{position:'absolute'},
   caption:{color:'#DDDFE3', fontSize:14, textAlign:'center'},

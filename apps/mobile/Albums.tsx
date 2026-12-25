@@ -1,9 +1,9 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {BackHandler, FlatList, Image, NativeModules, StyleSheet, Text, View} from 'react-native';
 import {Pressable} from './ui/Controls';
-import {Entrance, Fade, MotionModal, SelectionIndicator} from './ui/Motion';
+import {Entrance, MotionModal, SelectionIndicator} from './ui/Motion';
 import {Notice, NoticeText, colors} from './Theme';
-import {ChevronLeft, Play, ShieldCheck, SlidersHorizontal} from 'lucide-react-native';
+import {AnimatedIcon} from './ui/animated-icon';
 import AlbumOptions, {defaultOptions, views, types, statuses, type Options} from './ui/AlbumOptions';
 import {allowPhotos} from './Backup';
 import {CloudPhotoPreview, LocalPhotoPreview, type CloudPhotoTarget} from './ui/PhotoPreview';
@@ -39,7 +39,7 @@ function LocalArt({uri, name, video}: {uri:string; name:string; video:boolean}) 
     albumBackup?.assetCover(uri).then(value => { if (current && value) setImage(value); }).catch(() => undefined);
     return () => { current = false; };
   }, [uri]);
-  return image ? <><Image accessibilityLabel={name} resizeMode="cover" style={styles.tileImage} source={{uri:image}}/>{video && <View style={styles.playBadge}><Play size={12} color="#FFFFFF" fill="#FFFFFF"/></View>}</> : <View style={[styles.tile, styles.tileImage]}/>;
+  return image ? <><Image accessibilityLabel={name} resizeMode="cover" style={styles.tileImage} source={{uri:image}}/>{video && <View style={styles.playBadge}><AnimatedIcon name="playPause" size={12} color="#FFFFFF"/></View>}</> : <View style={[styles.tile, styles.tileImage]}/>;
 }
 
 
@@ -82,12 +82,10 @@ function AlbumGrid<T>({rows, render, onEndReached, onRefresh, refreshing}: {
   return <FlatList style={styles.gridList} data={rows} keyExtractor={row => row.key}
     contentContainerStyle={styles.gridContent} onEndReached={onEndReached} onEndReachedThreshold={0.4}
     onRefresh={onRefresh} refreshing={refreshing}
-    renderItem={({item:row}) => <Fade duration={200}>
-      <View style={styles.timelineGroup}>
-        {row.label ? <Text accessibilityRole="header" style={styles.timelineTitle}>{row.label}</Text> : null}
-        <View style={styles.gridRow}>{row.items.map(render)}</View>
-      </View>
-    </Fade>}/>;
+    renderItem={({item:row}) => <View style={styles.timelineGroup}>
+      {row.label ? <Text accessibilityRole="header" style={styles.timelineTitle}>{row.label}</Text> : null}
+      <View style={styles.gridRow}>{row.items.map(render)}</View>
+    </View>}/>;
 }
 
 export default function Albums({api, model, online, openBackup, back}: {api:Api; model:{local:LocalState; own:Array<{config:{enabled:boolean}}>}; online:boolean; openBackup:()=>void; back:()=>void}) {
@@ -205,10 +203,10 @@ export default function Albums({api, model, online, openBackup, back}: {api:Api;
 
   return <View style={styles.screen}>
     <View style={styles.head}>
-      <Pressable accessibilityRole="button" accessibilityLabel="返回" onPress={back} style={styles.backButton}><ChevronLeft size={22}/></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="返回" onPress={back} style={styles.backButton}><AnimatedIcon name="chevronLeft" size={22}/></Pressable>
       <Text accessibilityRole="header" style={styles.title}>相册</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="浏览设置" onPress={() => setSettingsOpen(true)} style={styles.backButton}>
-        <SlidersHorizontal size={18} color={colors.ink}/>
+        <AnimatedIcon name="filter" size={18} color={colors.ink}/>
       </Pressable>
     </View>
     <View style={styles.scopeRow} accessibilityRole="tablist">
@@ -233,13 +231,13 @@ export default function Albums({api, model, online, openBackup, back}: {api:Api;
         render={entry => <Pressable key={entry.relativePath ?? entry.id} accessibilityRole="button" accessibilityLabel={entry.name}
           onPress={() => entry.kind === 'video' ? setCloudVideo(entry) : openPreview(entry)} style={styles.gridCell}>
           <CloudThumb api={api} item={entry}/>
-          {entry.kind === 'video' && <View style={styles.playBadge}><Play size={12} color="#FFFFFF" fill="#FFFFFF"/></View>}
+          {entry.kind === 'video' && <View style={styles.playBadge}><AnimatedIcon name="playPause" size={12} color="#FFFFFF"/></View>}
         </Pressable>}/>
     </> : <>
       <View style={styles.localBar}>
         <View style={styles.localStatus}>
           {statusTone === 'warn' ? <Notice tone="warn"><NoticeText tone="warn">{statusLabel}</NoticeText></Notice> :
-            <><ShieldCheck size={18} color={colors.success} strokeWidth={2}/><Text style={styles.localStatusText}>{statusLabel}</Text></>}
+            <><AnimatedIcon name="shield" size={18} color={colors.success}/><Text style={styles.localStatusText}>{statusLabel}</Text></>}
         </View>
       </View>
       {localError !== '' ? <Notice tone="warn"><NoticeText tone="warn">{localError}</NoticeText>
@@ -256,7 +254,7 @@ export default function Albums({api, model, online, openBackup, back}: {api:Api;
           <AlbumGrid rows={localRows} refreshing={false} onRefresh={() => refresh(value => value + 1)}
             render={item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={item.name} onPress={() => setLocalPreview(item)} style={styles.gridCell}>
               <LocalArt uri={item.uri} name={item.name} video={item.video}/>
-              {item.video && item.duration > 0 && <View style={styles.duration}><Play size={10} color="#FFFFFF" fill="#FFFFFF"/><Text style={styles.durationText}>{durationLabel(item.duration)}</Text></View>}
+              {item.video && item.duration > 0 && <View style={styles.duration}><AnimatedIcon name="playPause" size={10} color="#FFFFFF"/><Text style={styles.durationText}>{durationLabel(item.duration)}</Text></View>}
             </Pressable>}/>
           <Text style={styles.localFooter}>共 {localItems.length} 项 · 仅在本设备显示</Text>
         </>}

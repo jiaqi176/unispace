@@ -19,7 +19,7 @@ import {useStore} from 'zustand';
 import {createStore} from 'zustand/vanilla';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Ambient, Chevron, Mark, Notice, NoticeText, Tag, TabIcon, Tile, cardShadow, colors, glassShadow} from './Theme';
-import {MonitorSmartphone, Server} from 'lucide-react-native';
+import {AnimatedIcon} from './ui/animated-icon';
 
 type Host = {id:string; name:string; host:string; port:number};
 type Session = {computer:Host; token:string; username:string};
@@ -35,7 +35,12 @@ const tabSlide = (from: Tab, to: Tab) => {
   const delta = tabOrder.indexOf(to) - tabOrder.indexOf(from);
   return delta > 0 ? 22 : -22;
 };
-const lan = NativeModules.UnispaceLan as {
+const noop = () => Promise.resolve(undefined);
+const noopStr = () => Promise.resolve('');
+const lan = (NativeModules.UnispaceLan ?? {
+  discover: () => Promise.resolve([]), resolveHost: noopStr, deviceName: noopStr, appVersion: noopStr,
+  recall: () => Promise.resolve(null), remember: noop, forget: () => Promise.resolve(false),
+}) as {
   discover():Promise<Host[]>; resolveHost(host:string):Promise<string>; deviceName():Promise<string>; appVersion?():Promise<string>;
   recall():Promise<string|null>; remember(value:string):Promise<void>; forget():Promise<boolean>;
   networkInfo?():Promise<NetInfo>; diagnose?(host:string, port:number, timeoutMs:number):Promise<NetProbe>;
@@ -479,7 +484,7 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
             updateBanner={updateBanner}/> : null}
           {tab === 'files' && !online ? <View style={styles.offlineScreen}>
             <View style={styles.phoneHead}><View><Text style={styles.phoneTitle}>文件</Text><Text style={styles.phoneSub}>{session.computer.name} · 离线</Text></View></View>
-            <View style={styles.emptyCard}><Mark icon={Server}/><Text style={styles.heroTitle}>电脑暂时离线</Text><Text style={styles.copy}>重新连接后即可继续浏览家庭空间。</Text><Action label="重新连接" onPress={reconnectTrusted}/></View>
+            <View style={styles.emptyCard}><Mark icon={'server'}/><Text style={styles.heroTitle}>电脑暂时离线</Text><Text style={styles.copy}>重新连接后即可继续浏览家庭空间。</Text><Action label="重新连接" onPress={reconnectTrusted}/></View>
           </View> : null}
           {tab === 'transfers' ? <Transfers session={session}/> : null}
           {tab === 'mine' ? <ScrollView contentContainerStyle={styles.screen}>
@@ -487,7 +492,7 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
             {message !== '' ? <Notice tone={online?'info':'warn'}><NoticeText tone={online?'info':'warn'}>{message}</NoticeText></Notice> : null}
             <Pressable accessibilityRole={online ? undefined : 'button'} onPress={online ? undefined : reconnectTrusted} style={({pressed})=>[styles.hostCard, !online&&pressed&&styles.rowPressed]}>
               <View style={styles.hostCardHead}>
-                <Tile icon={MonitorSmartphone}/>
+                <Tile icon={'monitor'}/>
                 <View style={styles.hostCardCopy}><Text style={styles.hostName}>{session.computer.name}</Text><Text style={styles.copy}>{online ? '已连接' : '电脑离线'} · {session.username}</Text></View>
                 <Tag label={online ? '在线' : '离线'} dot tone={online ? 'default' : 'warn'}/>
               </View>
@@ -566,7 +571,7 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
       <Text accessibilityRole="header" style={styles.title}>{selected ? '连接电脑' : session && online ? '家庭云盘' : '附近的电脑'}</Text>
       <View style={styles.heroPanel}>
         <View style={styles.heroTop}>
-          <Mark icon={Server}/>
+          <Mark icon={'server'}/>
           <View style={styles.heroCopy}>
             <Text style={styles.heroTitle}>{selected?.name || session?.computer.name || '你的家庭云盘'}</Text>
             <Text style={styles.heroSub}>{selected ? `${selected.host}:${selected.port}` : session && online ? `已连接 · ${session.username}` : '手机和电脑连接同一个 Wi-Fi 即可使用。'}</Text>
@@ -601,8 +606,8 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
         </View>
         <Action label="解除此手机的配对" secondary onPress={confirmForget}/>
       </View> : <View style={styles.group}>
-        {session && <Pressable accessibilityRole="button" style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]} onPress={reconnectTrusted}><Tile icon={MonitorSmartphone}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{session.computer.name}</Text><Text style={styles.copy}>已信任 · 离线，点按连接</Text></View><Chevron/></Pressable>}
-        {hosts.filter(host=>host.id!==session?.computer.id).map(host=><Pressable accessibilityRole="button" key={host.id} onPress={()=>choose(host)} style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]}><Tile icon={MonitorSmartphone}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{host.name}</Text><Text style={styles.copy}>{host.host}:{host.port} · 可配对</Text></View><Chevron/></Pressable>)}
+        {session && <Pressable accessibilityRole="button" style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]} onPress={reconnectTrusted}><Tile icon={'monitor'}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{session.computer.name}</Text><Text style={styles.copy}>已信任 · 离线，点按连接</Text></View><Chevron/></Pressable>}
+        {hosts.filter(host=>host.id!==session?.computer.id).map(host=><Pressable accessibilityRole="button" key={host.id} onPress={()=>choose(host)} style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]}><Tile icon={'monitor'}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{host.name}</Text><Text style={styles.copy}>{host.host}:{host.port} · 可配对</Text></View><Chevron/></Pressable>)}
         {searching ? <View style={styles.searchState}><Text style={styles.copy}>正在查找家庭网络中的电脑…</Text></View> : <Action label="重新查找" secondary onPress={()=>resume()}/>}
         {manual ? <View style={styles.panel}>
           <Text style={styles.fieldLabel}>电脑地址</Text>

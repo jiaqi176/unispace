@@ -6,6 +6,8 @@ def mobileRoot = rootProject.layout.projectDirectory.dir('..')
 tasks.withType(com.facebook.react.tasks.BundleHermesCTask).configureEach {
     inputs.files(mobileRoot.files('app.json', 'package.json', 'package-lock.json', 'tsconfig.json', 'global.css'))
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(mobileRoot.file('scripts/babel-lucide-imports.cjs'))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir(mobileRoot.dir('assets')).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(fileTree(mobileRoot.asFile) { include '.env', '.env.*' })
         .withPathSensitivity(PathSensitivity.RELATIVE)

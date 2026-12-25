@@ -5,7 +5,7 @@ import {useDialog} from './ui/Dialog';
 import {Notice, NoticeText, Tag, Tile, cardShadow, colors} from './Theme';
 import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 import {Entrance, easeOut, Fade, useReducedMotion} from './ui/Motion';
-import {ArrowDownToLine, ArrowUpFromLine, Check} from 'lucide-react-native';
+import {AnimatedIcon} from './ui/animated-icon';
 
 export type TransferInput = {
   direction: 'upload' | 'download';
@@ -134,13 +134,13 @@ export default function Transfers({session}: {session: TransferHost}) {
       return <Fade key={task.id} delay={Math.min(index, 6) * 35} duration={180}>
         <View style={styles.card}>
           <View style={styles.cardHead}>
-            <Tile icon={task.direction === 'upload' ? ArrowUpFromLine : ArrowDownToLine}/>
+            <Tile icon={task.direction === 'upload' ? 'upload' : 'download'}/>
             <View style={styles.cardCopy}>
               <Text numberOfLines={2} style={styles.name}>{task.name}</Text>
               <Text style={styles.note}>{task.direction === 'upload' ? '上传到电脑' : '下载到手机'}</Text>
             </View>
             <Entrance variant="feedback" transition={task.status} style={styles.taskState}>
-              {task.status === 'done' && <Check size={16} color={colors.success} aria-hidden/>}
+              {task.status === 'done' && <AnimatedIcon name="check" size={16} color={colors.success}/>}
               <Tag label={states[task.status] ?? task.status} dot={task.status !== 'done'} tone={task.status === 'failed' ? 'warn' : task.status === 'done' ? 'default' : 'neutral'}/>
             </Entrance>
           </View>

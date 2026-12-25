@@ -4,7 +4,7 @@
     "slug": "unispace",
     "scheme": "unispace",
     "version": "0.1.0",
-    "platforms": ["android", "ios"],
+    "platforms": ["android", "ios", "web"],
     "android": {"package": "com.unispace", "versionCode": 1},
     "plugins": ["expo-router"]
   }

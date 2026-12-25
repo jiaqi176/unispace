@@ -52,11 +52,15 @@
   .sidebar-link {
     @apply flex min-h-10 items-center justify-center gap-2.5 rounded-lg px-2.5 text-sm text-muted-foreground transition-colors hover:bg-white/50 hover:text-foreground motion-reduce:transition-none md:justify-start;
   }
+  .nav-icon { @apply shrink-0; }
   .sidebar-link[aria-current='page'] {
     @apply font-semibold text-foreground;
     background-color: rgb(76 90 107 / 11%);
     box-shadow: inset 0 1px rgb(255 255 255 / 65%);
   }
+  .workspace-scroll-frame { @apply relative flex min-w-0 flex-1; }
+  .workspace-scroll-edge { @apply pointer-events-none absolute inset-x-0 top-0 z-10 h-2 opacity-0; background: linear-gradient(to bottom, rgb(0 0 0 / 0.12), transparent); }
+  .workspace-scroll-edge[data-scrolled="true"] { @apply opacity-100; }
   .workspace-main { @apply min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 lg:px-9 lg:py-7; }
   .glass-panel, .overview-hero, .glass-dialog {
     border: 1px solid var(--glass-rim);
@@ -86,9 +90,32 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .control-feedback, .sidebar-link, .interactive-check { transition: background-color 150ms, border-color 150ms, color 150ms, scale 130ms; }
-  .control-feedback:active:enabled, .sidebar-link:active, .interactive-check:active:enabled { scale: 0.97; }
+  .control-feedback, .interactive-check { transition: background-color 150ms, border-color 150ms, color 150ms, scale 130ms; }
+  .control-feedback:active:enabled, .interactive-check:active:enabled { scale: 0.97; }
+
+  /* Keep sidebar row geometry fixed; these transforms are for other controls. */
+  .icon-control > svg {
+    transition: transform 160ms cubic-bezier(.2, .75, .25, 1);
+  }
+  .icon-control:focus-visible:enabled > svg {
+    transform: translateY(-1px) scale(1.08);
+  }
+  @media (hover: hover) {
+    .icon-control:hover:enabled > svg {
+      transform: translateY(-1px) scale(1.08);
+    }
+  }
+  .icon-control:active:enabled > svg { transform: scale(.88); }
+  .icon-control[aria-expanded='true'] > .select-chevron { transform: rotate(180deg); }
+  .icon-control[aria-busy='true'] > .refresh-icon { animation: icon-spin 850ms linear infinite; }
+  .icon-confirm polyline, .icon-confirm path {
+    stroke-dasharray: 24;
+    animation: icon-draw 220ms ease-out both;
+  }
 }
+
+@keyframes icon-spin { to { transform: rotate(1turn); } }
+@keyframes icon-draw { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
 
 .operation-progress { height: 0.5rem; overflow: hidden; border-radius: 999px; background: var(--color-muted); }
 .operation-progress > span { display: block; width: 100%; height: 100%; transform-origin: left center; border-radius: inherit; background: var(--color-primary); }

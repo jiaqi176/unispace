@@ -3,7 +3,7 @@ import {AppState, DeviceEventEmitter, NativeModules, StyleSheet, Text, View} fro
 import {Pressable} from './ui/Controls';
 import {useDialog} from './ui/Dialog';
 import {cardShadow, colors} from './Theme';
-import {ArrowUpFromLine} from 'lucide-react-native';
+import {AnimatedIcon} from './ui/animated-icon';
 
 export type AvailableUpdate = {
   version: string;
@@ -164,7 +164,7 @@ export function UpdateBanner({
     : '更新';
   return (
     <View accessibilityRole="summary" style={styles.banner}>
-      <View style={styles.icon}><ArrowUpFromLine size={16} color={colors.accent} strokeWidth={1.8}/></View>
+      <View style={styles.icon}><AnimatedIcon name="upload" size={16} color={colors.accent}/></View>
       <Text numberOfLines={1} style={styles.copy}>{`UniSpace ${update.version} 已可用`}</Text>
       <Pressable
         accessibilityRole="button"

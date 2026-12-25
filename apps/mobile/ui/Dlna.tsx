@@ -1,8 +1,10 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Modal, NativeModules, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {NativeModules, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {Cast} from 'lucide-react-native';
+import {AnimatedIcon} from './animated-icon';
 import {Pressable} from './Controls';
+import {MotionModal} from './Motion';
+import {BusyIcon} from './IconMotion';
 import {colors} from '../Theme';
 
 export type CastApi = <T>(path:string, body?:object) => Promise<T>;
@@ -23,7 +25,7 @@ export function DlnaButton({target, dark}: {target:Target; dark?:boolean}) {
   if (!dlna) return null;
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="投屏" onPress={() => setOpen(true)} style={styles.button}>
-      <Cast color={dark ? '#FFFFFF' : colors.ink} size={20}/>
+      <AnimatedIcon name="cast" color={dark ? '#FFFFFF' : colors.ink} size={20}/>
       <Text style={[styles.buttonText, dark && styles.light]}>投屏</Text>
     </Pressable>
     {open && <DlnaPanel target={target} close={() => setOpen(false)}/>}
@@ -124,14 +126,14 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
     if (alive.current) setPaused(!paused);
   });
 
-  return <Modal transparent animationType="fade" onRequestClose={close}>
+  return <MotionModal transparent onRequestClose={close}>
     <SafeAreaView style={styles.overlay}>
       <View style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.heading}>投屏到电视</Text>
           <Action label="关闭" onPress={close}/>
         </View>
-        {busy !== '' && <View style={styles.feedback}><ActivityIndicator color={colors.accent}/><Text accessibilityLiveRegion="polite" style={styles.description}>{busy}</Text></View>}
+        {busy !== '' && <View style={styles.feedback}><BusyIcon color={colors.accent}/><Text accessibilityLiveRegion="polite" style={styles.description}>{busy}</Text></View>}
         {error !== '' && <Text accessibilityLiveRegion="polite" style={styles.description}>{error}</Text>}
         {active ? <>
           <Text style={styles.description}>当前设备 {active.name}</Text>
@@ -148,7 +150,7 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
         </>}
       </View>
     </SafeAreaView>
-  </Modal>;
+  </MotionModal>;
 }
 
 function Action({label, disabled, onPress}: {label:string; disabled?:boolean; onPress:()=>void}) {

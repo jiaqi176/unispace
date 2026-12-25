@@ -4,11 +4,12 @@ import {createPressable} from '@gluestack-ui/pressable';
 import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 import {colors} from '../Theme';
 import {easeOut, useReducedMotion} from './Motion';
+import {IconPressed} from './IconMotion';
 
 const AnimatedPressable = Animated.createAnimatedComponent(NativePressable);
 
 const PressableRoot = React.forwardRef<React.ComponentRef<typeof NativePressable>, PressableProps>(
-  function PressableRoot({style, disabled, onPress, onLongPress, onPressIn, onPressOut, ...props}, ref) {
+  function PressableRoot({style, disabled, onPress, onLongPress, onPressIn, onPressOut, children, ...props}, ref) {
     const [pressed, setPressed] = React.useState(false);
     const reduce = useReducedMotion();
     const interactive = Boolean(onPress || onLongPress);
@@ -22,7 +23,7 @@ const PressableRoot = React.forwardRef<React.ComponentRef<typeof NativePressable
     return <AnimatedPressable {...props} ref={ref} disabled={disabled} onPress={onPress} onLongPress={onLongPress}
       style={animate ? [base, motionStyle] : base}
       onPressIn={event => {
-        if (interactive || typeof style === 'function') setPressed(true);
+        if (interactive || typeof style === 'function' || typeof children === 'function') setPressed(true);
         if (animate) scale.set(withTiming(0.98, {duration: 100, easing: easeOut}));
         onPressIn?.(event);
       }}
@@ -30,8 +31,11 @@ const PressableRoot = React.forwardRef<React.ComponentRef<typeof NativePressable
         setPressed(false);
         if (animate) scale.set(withTiming(1, {duration: 130, easing: easeOut}));
         onPressOut?.(event);
-      }}
-    />;
+      }}>
+      <IconPressed.Provider value={pressed && interactive && !disabled}>
+        {typeof children === 'function' ? children({pressed: pressed && !disabled}) : children}
+      </IconPressed.Provider>
+    </AnimatedPressable>;
   },
 );
 export const Pressable = createPressable({Root: PressableRoot});

@@ -21,7 +21,7 @@ const buttonVariants = cva('inline-flex shrink-0 items-center justify-center gap
   defaultVariants: { variant: 'default', size: 'default' },
 })
 export function Button({ className, variant, size, type = 'button', ...props }: ComponentProps<'button'> & VariantProps<typeof buttonVariants>) {
-  return <button type={type} className={cn(buttonVariants({ variant, size }), className)} {...props} />
+  return <button type={type} className={cn(buttonVariants({ variant, size }), 'icon-control', className)} {...props} />
 }
 export function Input({ className, ...props }: ComponentProps<'input'>) {
   return <input className={cn('min-h-10 min-w-0 w-full rounded-lg border border-border bg-card px-3 text-sm placeholder:text-muted-foreground disabled:opacity-60', className)} {...props} />
@@ -44,7 +44,7 @@ export function Dialog({ title, description, children, onClose, returnFocus, bus
 export function Select({ label, value, onChange, options, disabled }: { label: string; value: string; onChange: (value: string) => void; options: readonly (readonly [string, string])[]; disabled?: boolean }) {
   const reduce = useReducedMotion()
   return <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled}>
-    <SelectPrimitive.Trigger aria-label={label} className="control-feedback inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm disabled:opacity-50"><SelectPrimitive.Value placeholder={label} /><SelectPrimitive.Icon asChild><ChevronDown size={14} /></SelectPrimitive.Icon></SelectPrimitive.Trigger>
+    <SelectPrimitive.Trigger aria-label={label} className="control-feedback icon-control inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm disabled:opacity-50"><SelectPrimitive.Value placeholder={label} /><SelectPrimitive.Icon asChild><ChevronDown className="select-chevron" size={14} aria-hidden="true" /></SelectPrimitive.Icon></SelectPrimitive.Trigger>
     <SelectPrimitive.Portal><SelectPrimitive.Content asChild position="popper" sideOffset={4}><motion.div initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduce ? 0 : 0.13 }} className="z-[60] max-h-[min(65vh,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-auto rounded-lg border border-border bg-card p-1 text-sm text-foreground shadow-lg">
       <SelectPrimitive.Viewport>{options.map(([id, text]) => <SelectPrimitive.Item key={id} value={id} className="relative cursor-pointer rounded-md py-2 pr-7 pl-3 outline-none data-highlighted:bg-muted"><SelectPrimitive.ItemText>{text}</SelectPrimitive.ItemText><SelectPrimitive.ItemIndicator className="absolute top-2 right-2"><Check size={15} /></SelectPrimitive.ItemIndicator></SelectPrimitive.Item>)}</SelectPrimitive.Viewport>
     </motion.div></SelectPrimitive.Content></SelectPrimitive.Portal>

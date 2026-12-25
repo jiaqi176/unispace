@@ -47,7 +47,7 @@ const entrances = {
 };
 type EntranceProps = ViewProps & {variant: keyof typeof entrances; transition?: string; visible?: boolean; slideFrom?: number};
 
-// 纯淡入：用于列表行、卡片等大量子项的数据出现，避免位移带来的跳动。
+// 淡入用于加载、空态或操作反馈，不应用到逐行滚动的列表项。
 export function Fade({children, delay = 0, duration = 180, style, ...props}: ViewProps & {children?: React.ReactNode; delay?: number; duration?: number}) {
   const reduce = useReducedMotion();
   const opacity = useSharedValue(reduce ? 1 : 0);
@@ -55,7 +55,7 @@ export function Fade({children, delay = 0, duration = 180, style, ...props}: Vie
     opacity.set(1);
     if (!reduce) {
       opacity.set(0);
-      opacity.set(withDelay(withTiming(1, {duration, easing: easeOut}), delay));
+      opacity.set(withDelay(delay, withTiming(1, {duration, easing: easeOut})));
     }
     // 仅在挂载与偏好变化时播放一次；delay/duration 视为挂载参数。
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,7 +1,7 @@
 import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {X} from 'lucide-react-native';
+import {AnimatedIcon} from './animated-icon';
 import {colors} from '../Theme';
 import {Pressable} from './Controls';
 import {Entrance, MotionModal} from './Motion';
@@ -44,7 +44,7 @@ export default function AlbumOptions({cloud, value, change, close}: {
         <View style={styles.header}>
           <Text accessibilityRole="header" style={styles.heading}>浏览设置</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="关闭浏览设置" style={styles.close} onPress={close}>
-            <X color={colors.ink} size={20}/>
+            <AnimatedIcon name="xSquare" color={colors.ink} size={20}/>
           </Pressable>
         </View>
         <Choices title="视图" choices={views} value={value.view} choose={view => change({view})}/>

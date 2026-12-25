@@ -3,7 +3,7 @@ import {AppState, BackHandler, FlatList, Image, NativeEventEmitter, NativeModule
 import {Pressable, Toggle} from './ui/Controls';
 import {useDialog} from './ui/Dialog';
 import {Chevron, Notice, NoticeText, Tag, Tile, cardShadow, colors} from './Theme';
-import {Images} from 'lucide-react-native';
+import {AnimatedIcon} from './ui/animated-icon';
 import {reportLog} from './Telemetry';
 
 type Session = {computer: {id: string; name: string; host: string; port: number}; token: string; username: string};
@@ -176,7 +176,7 @@ function AlbumCover({uri}: {uri?: string}) {
     if (uri) backup?.albumCover(uri).then(value => { if (current) setImage(value); }).catch(() => undefined);
     return () => { current = false; };
   }, [uri]);
-  return image ? <Image source={{uri: image}} style={styles.albumCover}/> : <Tile icon={Images}/>;
+  return image ? <Image source={{uri: image}} style={styles.albumCover}/> : <Tile icon={'image'}/>;
 }
 
 function AlbumPicker({videos, initial, save, back}: {videos: boolean; initial: string[] | null; save: (ids: string[] | null) => void; back: () => void}) {
@@ -342,7 +342,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
         <Button key={value} label={label} primary={draft.config.layout === value} run={() => change('layout', value as Config['layout'])}/>)}</View>
       <Pressable accessibilityRole="button" accessibilityLabel="选择备份相簿" disabled={busy} onPress={() => setPicking(true)}
         style={({pressed}) => [styles.scopeRow, pressed && styles.dim]}>
-        <Tile icon={Images}/><View style={styles.cardCopy}><Text style={styles.label}>备份相簿</Text>
+        <Tile icon={'image'}/><View style={styles.cardCopy}><Text style={styles.label}>备份相簿</Text>
           <Text style={styles.copy}>{scope ? '已选择 ' + scope.length + ' 个相簿' : '全部相簿'}</Text></View><Chevron/>
       </Pressable>
       {model.active && <Text style={styles.copy}>暂停当前备份后可保存设置。</Text>}
@@ -373,7 +373,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
         const labels: Record<string, string> = {scanning: scanLabel, running: '正在备份', done: '检查完成', failed: '部分项目待重试', waiting: '等待继续', error: '备份中断'};
         return <View key={item.id} style={styles.card}>
           <View style={styles.cardHead}>
-            <Tile icon={Images}/>
+            <Tile icon={'image'}/>
             <View style={styles.cardCopy}><Text accessibilityRole="header" style={styles.heading}>{item.config.target}</Text><Text style={styles.copy}>我的空间</Text></View>
             <Tag label={item.config.enabled ? '已开启' : '已关闭'} dot tone={item.config.enabled ? 'default' : 'warn'}/>
           </View>
@@ -391,7 +391,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
       })}
       <Button label={model.own.length ? '添加备份任务' : '开启相册备份'} primary={!model.own.length} disabled={!online || busy || !backup || model.active} run={add}/>
       {model.items.filter(item => !model.own.includes(item)).map(item => <View key={item.id} style={styles.card}>
-        <View style={styles.cardHead}><Tile icon={Images}/><View style={styles.cardCopy}><Text style={styles.heading}>{item.deviceName}</Text><Text style={styles.copy}>{item.config.target}</Text></View></View>
+        <View style={styles.cardHead}><Tile icon={'image'}/><View style={styles.cardCopy}><Text style={styles.heading}>{item.deviceName}</Text><Text style={styles.copy}>{item.config.target}</Text></View></View>
         <Text style={styles.copy}>{item.done} 已备份 · {item.pending} 待备份 · {item.failed} 待重试</Text>
       </View>)}
     </>}

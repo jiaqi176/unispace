@@ -6,7 +6,7 @@ import {useDialog} from './ui/Dialog';
 import {CloudPhotoPreview} from './ui/PhotoPreview';
 import {DlnaButton} from './ui/Dlna';
 import {Chevron, Notice, NoticeText, Tile, cardShadow, colors, kindIcon} from './Theme';
-import {Ellipsis, Trash2} from 'lucide-react-native';
+import {AnimatedIcon} from './ui/animated-icon';
 import {categoryLabel} from './Home';
 import type {CategoryKind} from './Home';
 
@@ -364,13 +364,12 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     ListEmptyComponent={!listError && (mount || trash !== null) ? <Fade><View style={styles.empty}><Text style={styles.emptyTitle}>{loading ? '正在读取…' : trash !== null ? '回收站为空' : search.trim() ? '未找到匹配的文件' : category ? '此分类下暂无文件' : '此文件夹为空'}</Text></View></Fade> : null}
     renderItem={({item})=>{
       if ('path' in item) return <View style={styles.row}>
-        <Tile icon={Trash2}/>
+        <Tile icon={'trashV2'}/>
         <View style={styles.entryCopy}><Text numberOfLines={2} style={styles.label}>{item.path}</Text><Text style={styles.caption}>回收站</Text></View>
         <Button label="恢复" disabled={busy} onPress={()=>restore(item.id)}/>
       </View>;
       const entryPath = item.relativePath ?? join(path,item.name);
-      return <Fade duration={160}>
-        <View style={[styles.row,grid&&styles.gridRow,selected.includes(keyOf(item))&&styles.selectedRow]}>
+      return <View style={[styles.row,grid&&styles.gridRow,selected.includes(keyOf(item))&&styles.selectedRow]}>
           <Pressable accessibilityRole="button" style={[styles.entry,grid&&styles.gridEntry]} onPress={()=>{
             if (item.kind==='dir') {navigate(entryPath);return;}
             if (mount) openPreview(item, mount.id, entryPath);
@@ -389,11 +388,10 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
             showTransfers();
           })}/>}
           {mount && <View style={grid ? styles.gridMenu : undefined}>
-            <Button label="" accessibilityLabel={`${item.name}的详情`} icon={<Ellipsis size={16} color={colors.ink2}/>} quiet
+            <Button label="" accessibilityLabel={`${item.name}的详情`} icon={<AnimatedIcon name="moreHorizontal" size={16} color={colors.ink2}/>} quiet
               onPress={()=>setDetails({item,mountId:mount.id,path:entryPath})}/>
           </View>}
-        </View>
-      </Fade>;
+      </View>;
     }}/>
     <MotionModal visible={active && details!==null} transparent onRequestClose={()=>setDetails(null)}>
       {details && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>

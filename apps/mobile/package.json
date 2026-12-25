@@ -14,6 +14,7 @@
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",
     "@gluestack-ui/pressable": "^0.1.23",
+    "@lottiefiles/dotlottie-react": "^0.13.5",
     "@react-native/new-app-screen": "0.81.6",
     "@sentry/react-native": "8.40.1",
     "@tanstack/react-query": "^5.108.8",
@@ -22,6 +23,7 @@
     "expo-linking": "~8.0.12",
     "expo-router": "~6.0.24",
     "expo-status-bar": "~3.0.9",
+    "lottie-react-native": "^7.3.8",
     "lucide-react-native": "^0.544.0",
     "nativewind": "~4.2.0",
     "react": "19.1.4",

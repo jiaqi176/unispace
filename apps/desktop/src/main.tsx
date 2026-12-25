@@ -4,10 +4,11 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { MotionConfig } from 'motion/react'
 import { Fade, PageEntrance } from './motion'
-import { ArrowDownToLine, Folder, FolderOpen, Globe, History, House, Images, Minus, Settings as SettingsIcon, Smartphone, Square, Users, X } from 'lucide-react'
+import { Minus, Square, X } from 'lucide-react'
+import { SidebarLink } from './nav-icons'
 import { Badge, Button, Dialog, ErrorMessage, Hint, Page } from './ui'
 import { Activity, Backups, Devices, Members, Network, Overview, Services, Settings, Spaces, Transfers, useAction } from './pages'
 import { states, useHost, type Pairing, type Request, type Snapshot } from './host'
@@ -17,8 +18,8 @@ import { useUpdater } from './update'
 import './styles.css'
 
 const sections = [
-  ['工作空间', [['/', '概览', House], ['/files', '文件', Folder], ['/transfers', '传输', ArrowDownToLine], ['/backups', '相册备份', Images]]],
-  ['主机管理', [['/spaces', '共享文件夹', FolderOpen], ['/members', '家庭成员', Users], ['/devices', '设备', Smartphone], ['/services', '对外服务', Globe], ['/activity', '活动记录', History], ['/settings', '设置', SettingsIcon]]],
+  ['工作空间', [['/', '概览', 'house'], ['/files', '文件', 'folder'], ['/transfers', '传输', 'download'], ['/backups', '相册备份', 'images']]],
+  ['主机管理', [['/spaces', '共享文件夹', 'folderOpen'], ['/members', '家庭成员', 'users'], ['/devices', '设备', 'smartphone'], ['/services', '对外服务', 'globe'], ['/activity', '活动记录', 'history'], ['/settings', '设置', 'settings']]],
 ] as const
 // 侧栏顺序即导航顺序：用于判断页面切换方向，决定入场滑入的方向。
 const routeOrder: readonly string[] = sections.flatMap(([, links]) => links.map(([url]) => url))
@@ -34,6 +35,10 @@ function HostShell({ host }: { host: Snapshot }) {
   const { pathname } = useLocation()
   const main = useRef<HTMLElement>(null)
   const positions = useRef(new Map<string, number>())
+  const scrollContext = useRef<HTMLDivElement>(null)
+  const showScrollContext = (top: number) => {
+    if (scrollContext.current) scrollContext.current.dataset.scrolled = String(top > 8)
+  }
   // 记录上一次的路径，用于计算页面切换方向；渲染时仍是旧值，提交后更新。
   const previousPath = useRef(pathname)
   useEffect(() => { previousPath.current = pathname }, [pathname])
@@ -45,6 +50,7 @@ function HostShell({ host }: { host: Snapshot }) {
     const element = main.current
     if (!element) return
     element.scrollTop = positions.current.get(pathname) ?? 0
+    showScrollContext(element.scrollTop)
   }, [pathname])
   const [showPair, setShowPair] = useState(false)
   const pairTrigger = useRef<HTMLElement | null>(null)
@@ -67,14 +73,20 @@ function HostShell({ host }: { host: Snapshot }) {
     })
   }
   return <div className="flex min-h-0 flex-1">
-    <nav className="workspace-sidebar" aria-label="主机管理">{sections.map(([section, links]) => <div className="space-y-1" key={section}><p className="hidden px-2.5 py-1 text-xs font-medium text-muted-foreground md:block">{section}</p>{links.map(([url, label, Icon]) => <NavLink key={url} end={url === '/'} to={url} aria-label={label} title={label} className="sidebar-link"><Icon size={17} strokeWidth={1.65} aria-hidden="true" /><span className="hidden md:inline">{label}</span></NavLink>)}</div>)}</nav>
-    <main ref={main} className="workspace-main" onScroll={event => positions.current.set(pathname, event.currentTarget.scrollTop)}>
+    <nav className="workspace-sidebar" aria-label="主机管理">{sections.map(([section, links]) => <div className="space-y-1" key={section}><p className="hidden px-2.5 py-1 text-xs font-medium text-muted-foreground md:block">{section}</p>{links.map(([url, label, icon]) => <SidebarLink key={url} to={url} label={label} icon={icon} />)}</div>)}</nav>
+    <div className="workspace-scroll-frame">
+    <div ref={scrollContext} className="workspace-scroll-edge" aria-hidden="true" />
+    <main ref={main} className="workspace-main" onScroll={event => {
+      const top = event.currentTarget.scrollTop
+      positions.current.set(pathname, top)
+      showScrollContext(top)
+    }}>
     {decisionNotice && <Fade className="mb-4"><div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2" role="status">{decisionNotice}<Button variant="ghost" size="sm" onClick={() => setDecisionNotice('')}>关闭</Button></div></Fade>}
     {decision.isError && decision.variables?.args?.id !== current?.id && <ErrorMessage error={decision.error} />}
     <PageEntrance key={pathname} direction={direction}><Routes>
       <Route path="/" element={<Overview host={host} onPair={openPair} />} /><Route path="/files" element={<Files />} /><Route path="/transfers" element={<Transfers />} /><Route path="/backups" element={<Backups />} /><Route path="/spaces" element={<Spaces />} /><Route path="/members" element={<Members />} />
       <Route path="/devices" element={<Devices host={host} onPair={openPair} decide={id => { decision.reset(); setRequestId(id) }} />} /><Route path="/services" element={<Services host={host} />} /><Route path="/activity" element={<Activity />} /><Route path="/settings" element={<SettingsRoute host={host} />} /><Route path="*" element={<Navigate replace to="/" />} />
-    </Routes></PageEntrance></main>
+    </Routes></PageEntrance></main></div>
     {showPair && <Dialog title="配对信息" returnFocus={() => pairTrigger.current} onClose={() => setShowPair(false)}>{pair.isError && <ErrorMessage error={pair.error} retry={() => void pair.refetch()} />}{pair.isPending && <Hint>正在读取配对码…</Hint>}<Network host={host} pairing={pair.data} /></Dialog>}
     {!showPair && current && <Dialog title="设备请求连接" description={`${current.name} 请求连接这台电脑。${current.ip} · 剩余 ${current.seconds} 秒`} busy={decision.isPending} onClose={() => closeRequest(current.id)}>
       {decision.isError && decision.variables?.args?.id === current.id && <ErrorMessage error={decision.error} />}
