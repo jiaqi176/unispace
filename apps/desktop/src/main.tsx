@@ -5,8 +5,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
 import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { MotionConfig } from 'motion/react'
-import { Fade, PageEntrance } from './motion'
+import { AnimatePresence, MotionConfig, motion } from 'motion/react'
+import { easeOut, PageEntrance } from './motion'
 import { Minus, Square, X } from 'lucide-react'
 import { SidebarLink } from './nav-icons'
 import { Badge, Button, Dialog, ErrorMessage, Hint, Page } from './ui'
@@ -29,7 +29,7 @@ function WindowBar({ host }: { host?: Snapshot }) {
   const run = (fn: (window: ReturnType<typeof getCurrentWindow>) => Promise<void>) => {
     setError(null); void fn(getCurrentWindow()).catch(setError)
   }
-  return <><header data-tauri-drag-region className="window-bar"><div data-tauri-drag-region className="flex flex-wrap items-center gap-2"><strong data-tauri-drag-region>UniSpace</strong><span data-tauri-drag-region className="text-xs text-muted-foreground">家庭云空间</span>{host?.configured && <Badge>{states[host.status] || host.status}</Badge>}</div><div className="flex gap-1" role="group" aria-label="窗口控制"><Button size="icon" variant="ghost" aria-label="最小化" onClick={() => run(w => w.minimize())}><Minus /></Button><Button size="icon" variant="ghost" aria-label="切换最大化" onClick={() => run(w => w.toggleMaximize())}><Square /></Button><Button size="icon" variant="ghost" aria-label="关闭窗口" onClick={() => run(w => w.close())}><X /></Button></div></header>{error != null && <ErrorMessage error={error} />}</>
+  return <><header data-tauri-drag-region className="window-bar"><div data-tauri-drag-region className="flex flex-wrap items-center gap-2"><strong data-tauri-drag-region>UniSpace</strong><span data-tauri-drag-region className="text-xs text-muted-foreground">家庭云空间</span>{host?.configured && <Badge tone={host.status === 'running' ? 'success' : 'neutral'} dot>{states[host.status] || host.status}</Badge>}</div><div className="flex gap-1" role="group" aria-label="窗口控制"><Button size="icon" variant="ghost" aria-label="最小化" onClick={() => run(w => w.minimize())}><Minus /></Button><Button size="icon" variant="ghost" aria-label="切换最大化" onClick={() => run(w => w.toggleMaximize())}><Square /></Button><Button size="icon" variant="ghost" aria-label="关闭窗口" onClick={() => run(w => w.close())}><X /></Button></div></header>{error != null && <ErrorMessage error={error} />}</>
 }
 function HostShell({ host }: { host: Snapshot }) {
   const { pathname } = useLocation()
@@ -81,7 +81,11 @@ function HostShell({ host }: { host: Snapshot }) {
       positions.current.set(pathname, top)
       showScrollContext(top)
     }}>
-    {decisionNotice && <Fade className="mb-4"><div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2" role="status">{decisionNotice}<Button variant="ghost" size="sm" onClick={() => setDecisionNotice('')}>关闭</Button></div></Fade>}
+    <AnimatePresence>
+      {decisionNotice && <motion.div key="decision" className="mb-4" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18, ease: easeOut }}>
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2" role="status">{decisionNotice}<Button variant="ghost" size="sm" onClick={() => setDecisionNotice('')}>关闭</Button></div>
+      </motion.div>}
+    </AnimatePresence>
     {decision.isError && decision.variables?.args?.id !== current?.id && <ErrorMessage error={decision.error} />}
     <PageEntrance key={pathname} direction={direction}><Routes>
       <Route path="/" element={<Overview host={host} onPair={openPair} />} /><Route path="/files" element={<Files />} /><Route path="/transfers" element={<Transfers />} /><Route path="/backups" element={<Backups />} /><Route path="/spaces" element={<Spaces />} /><Route path="/members" element={<Members />} />
@@ -113,8 +117,12 @@ function App() {
     if (!started.current) { started.current = true; void check(true) }
     return () => { window.removeEventListener('unispace:check-update', request); void remove.then(clean => clean()).catch(() => {}) }
   }, [check])
-  return <div className="app-window flex h-dvh flex-col overflow-hidden"><WindowBar host={snapshot.data} />
-    {notice && <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-4 py-2" role="status">{notice}<Button variant="ghost" size="sm" onClick={() => setNotice('')}>关闭</Button></div>}
+  return <div className="app-window flex h-dvh flex-col overflow-hidden"><div className="ambient" aria-hidden="true"><span className="b3" /></div><WindowBar host={snapshot.data} />
+    <AnimatePresence>
+      {notice && <motion.div key="notice" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18, ease: easeOut }}>
+        <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-4 py-2" role="status">{notice}<Button variant="ghost" size="sm" onClick={() => setNotice('')}>关闭</Button></div>
+      </motion.div>}
+    </AnimatePresence>
     {snapshot.data?.configured ? <HostShell host={snapshot.data} /> : <main className="flex-1 overflow-auto p-6">{snapshot.data ? <Setup host={snapshot.data} complete={message => { setNotice(message); void client.invalidateQueries({ queryKey: ['host'] }) }} /> : snapshot.isError ? <Page title="主机状态不可用"><ErrorMessage error={snapshot.error} retry={() => void snapshot.refetch()} /></Page> : <Hint>正在读取主机状态…</Hint>}</main>}
     {dialog}
   </div>

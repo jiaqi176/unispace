@@ -551,6 +551,7 @@ pub(crate) fn content_type(path: &Path) -> &'static str {
         "mkv" => "video/x-matroska",
         "avi" => "video/x-msvideo",
         "mov" => "video/quicktime",
+        "webm" => "video/webm",
         "mp3" => "audio/mpeg",
         "flac" => "audio/flac",
         "wav" => "audio/wav",
@@ -1273,6 +1274,7 @@ mod tests {
         let root = root.canonicalize().unwrap();
         let settings = crate::store::Settings {
             root: root.clone(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,
@@ -1358,6 +1360,7 @@ mod tests {
         drop(Connection::open(root.join(".Unispace/db.sqlite")).unwrap());
         let settings = crate::store::Settings {
             root: root.canonicalize().unwrap(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,

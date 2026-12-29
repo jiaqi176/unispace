@@ -174,8 +174,18 @@ class LanModule(private val context: ReactApplicationContext) : ReactContextBase
     }
     @ReactMethod
     fun forget(promise: Promise) { promise.resolve(preferences.edit().remove("connection").commit()) }
+    private val devicePreferences get() = context.getSharedPreferences("device", Context.MODE_PRIVATE)
     @ReactMethod
-    fun deviceName(promise: Promise) { promise.resolve(android.os.Build.MODEL) }
+    fun deviceName(promise: Promise) {
+        promise.resolve(devicePreferences.getString("device_name", null) ?: android.os.Build.MODEL)
+    }
+    @ReactMethod
+    fun setDeviceName(name: String, promise: Promise) {
+        val editor = devicePreferences.edit()
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) editor.remove("device_name") else editor.putString("device_name", trimmed)
+        promise.resolve(editor.commit())
+    }
     @Suppress("DEPRECATION")
     @ReactMethod
     fun appVersion(promise: Promise) {

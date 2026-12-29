@@ -123,9 +123,10 @@ fn rotate(session: &mut Session) {
 }
 impl Pairing {
     pub fn new(settings: crate::store::Settings) -> Self {
+        let name = settings.name.clone();
         Self {
             settings,
-            name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "家庭电脑".into()),
+            name,
             inner: Arc::new(Mutex::new(Session {
                 code: new_code(""),
                 code_until: Instant::now() + Duration::from_secs(600),
@@ -288,6 +289,22 @@ impl Pairing {
         Ok(())
     }
 
+    pub fn update_device_name(&self, device_id: &str, name: &str) -> Result<(), String> {
+        let name = crate::store::validate_device_name(name)?;
+        let db = self.db().map_err(|e| format!("无法访问设备数据库：{e}"))?;
+        let changed = db
+            .execute(
+                "UPDATE devices SET name=?1 WHERE id=?2 AND revoked_at IS NULL",
+                params![name, device_id],
+            )
+            .map_err(|e| format!("无法更新设备名称：{e}"))?;
+        if changed == 0 {
+            return Err("找不到该设备。".into());
+        }
+        crate::backup::rename_device(&self.settings, device_id, &name)?;
+        Ok(())
+    }
+
     fn touch(&self, headers: &HeaderMap, ip: IpAddr, reconnect: bool) -> Reply {
         let mut session = self.inner.lock().unwrap();
         refresh(&mut session);
@@ -354,6 +371,7 @@ impl Pairing {
             .route("/auth/pair/request/{id}", get(poll))
             .route("/auth/me", get(me))
             .route("/auth/reconnect", post(reconnect))
+            .route("/auth/device-name", patch(update_device_name))
             .route("/auth/logout", post(logout))
             .route("/users", get(list_users).post(create_user))
             .route("/users/{id}", patch(update_user).delete(delete_user))
@@ -658,6 +676,23 @@ async fn logout(State(pairing): State<Pairing>, headers: HeaderMap) -> Reply {
     Ok(Json(json!({"ok":true})))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceNameInput {
+    name: String,
+}
+async fn update_device_name(
+    State(pairing): State<Pairing>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceNameInput>,
+) -> Reply {
+    let (_, _, id, _) = authenticate(&pairing, &headers)?;
+    pairing.update_device_name(&id, &input.name).map_err(|message| {
+        error(StatusCode::BAD_REQUEST, "INVALID_DEVICE", &message)
+    })?;
+    Ok(Json(json!({"ok": true})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,6 +738,7 @@ mod tests {
         drop(db);
         let pairing = Pairing::new(crate::store::Settings {
             root: base.clone(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,
@@ -780,6 +816,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".unispace")).unwrap();
         let settings = crate::store::Settings {
             root: root.clone(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,

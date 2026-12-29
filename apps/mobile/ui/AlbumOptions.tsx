@@ -34,10 +34,10 @@ function Choices<K extends string>({title, choices, value, choose}: {
   </View>;
 }
 
-export default function AlbumOptions({cloud, value, change, close}: {
-  cloud:boolean; value:Options; change:(patch:Partial<Options>) => void; close:() => void;
+export default function AlbumOptions({open, cloud, value, change, close}: {
+  open:boolean; cloud:boolean; value:Options; change:(patch:Partial<Options>) => void; close:() => void;
 }) {
-  return <MotionModal transparent onRequestClose={close}>
+  return <MotionModal transparent visible={open} onRequestClose={close}>
     <SafeAreaView style={styles.overlay}>
       <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={close}/>
       <Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>

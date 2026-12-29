@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type MouseEvent } from 'react';
+import { MediaPreview } from './media-preview';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button, Dialog, ErrorMessage, Input, Page, Select } from './ui';
-import { Fade, Reveal } from './motion';
+import { easeOut, Fade, Reveal } from './motion';
 import { DlnaPanel } from './dlna';
 import { AnimatedHoverIcon, type AnimatedIconName } from './animated-icon';
 
@@ -16,7 +18,7 @@ type FilePreview =
   | { kind: 'image' | 'text'; content: string }
   | { kind: 'video'; poster?: string | null }
   | { kind: 'large' | 'unsupported' };
-type Modal = { kind: 'preview' | 'mkdir' | 'edit'; mountId: string; path: string };
+type Modal = { kind: 'preview' | 'mkdir' | 'edit'; mountId: string; path: string; entryKind?: string };
 type FileChange =
   | { action: 'mkdir' | 'rename'; mountId: string; path: string; name: string }
   | { action: 'delete'; mountId: string; path: string }
@@ -237,12 +239,12 @@ export default function Files() {
     return () => window.clearTimeout(timer);
   }, [notice, change.isPending, change.variables]);
 
-  function openModal(kind: Modal['kind'], path: string, event: MouseEvent<HTMLButtonElement>) {
+  function openModal(kind: Modal['kind'], path: string, event: MouseEvent<HTMLButtonElement>, entryKind?: string) {
     if (!mountId || change.isPending) return;
     change.reset();
     trigger.current = event.currentTarget;
     setName(kind === 'edit' ? basename(path) : '');
-    setModal({ kind, mountId, path });
+    setModal({ kind, mountId, path, entryKind });
   }
 
   function openFolder(path: string) {
@@ -271,10 +273,17 @@ export default function Files() {
   }
 
   const items = listing.data?.items ?? [];
+
   // The search command returns name-ordered results; only directory listings accept sort arguments.
   const displayedItems = searching ? [...items].sort((a, b) =>
     (view.sort === 'mtime' ? b.mtime - a.mtime : 0) || nameOrder.compare(a.name, b.name) || nameOrder.compare(a.relativePath ?? '', b.relativePath ?? ''),
   ) : items;
+  const mediaKind = modal?.entryKind === 'image' || modal?.entryKind === 'video' ? modal.entryKind : undefined;
+  const photos = mediaKind === 'image' ? displayedItems.filter(item => item.kind === 'image').map(item => item.relativePath ?? [path, item.name].filter(Boolean).join('/')) : [];
+  const photoIndex = modal ? photos.indexOf(modal.path) : -1;
+  const previousPhoto = photoIndex > 0 ? photos[photoIndex - 1] : undefined;
+  const nextPhoto = photoIndex >= 0 ? photos[photoIndex + 1] : undefined;
+  const switchPhoto = (target: string | undefined) => { if (modal && target) setModal({ ...modal, path: target }); };
   const crumbs = [selected?.name ?? '空间', ...(path ? path.split('/') : [])];
   const readError = view.trash ? trash.error : mounts.error ?? (waitingForSearch ? null : listing.error);
   const pending = view.trash ? trash.isPending : mounts.isPending || (Boolean(mountId) && (listing.isPending || correctingPage || waitingForSearch));
@@ -352,7 +361,7 @@ export default function Files() {
                         const subtitle = item.relativePath && item.relativePath !== item.name ? item.relativePath : size;
                         return <FileSymbol key={location} kind={item.kind} render={(iconEvents, icon) => (
                           <li {...iconEvents} className={view.grid ? 'flex min-w-0 items-start gap-1 rounded-lg border border-border p-2 hover:bg-muted/50' : `grid ${listColumns} min-w-0 items-center gap-3 px-4 py-1.5 hover:bg-muted/50`}>
-                            <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60" disabled={change.isPending} onClick={(event) => item.kind === 'dir' ? openFolder(location) : openModal('preview', location, event)}>
+                            <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60" disabled={change.isPending} onClick={(event) => item.kind === 'dir' ? openFolder(location) : openModal('preview', location, event, item.kind)}>
                               {icon}
                               <span className="min-w-0"><span className="block truncate text-sm font-medium" title={item.name}>{item.name}</span><span className={`block truncate text-xs text-muted-foreground ${view.grid || searching ? '' : 'sm:hidden'}`} title={subtitle}>{subtitle}</span></span>
                             </button>
@@ -373,13 +382,27 @@ export default function Files() {
         </div>
       </section>
 
-      {notice && <Fade duration={0.2} className="fixed right-4 bottom-4 z-40 max-w-[calc(100%-2rem)] space-y-2 rounded-lg border border-border bg-card p-3 text-sm text-card-foreground shadow-lg">
-        <div className="flex items-center gap-3"><p role="status">{notice.text}</p>{notice.undoId && <Button type="button" variant="outline" size="sm" disabled={change.isPending} onClick={() => notice.undoId && change.mutate({ action: 'restore', id: notice.undoId, undo: true })}>{restoringId === notice.undoId ? '正在恢复…' : notice.error ? '重试撤销' : '撤销'}</Button>}</div>
-        {notice.error != null && <ErrorMessage error={notice.error} />}
-      </Fade>}
+      <AnimatePresence>
+        {notice && <motion.div key="notice" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={{ duration: 0.18, ease: easeOut }} className="fixed right-4 bottom-4 z-40 max-w-[calc(100%-2rem)] space-y-2 rounded-lg border border-border bg-card p-3 text-sm text-card-foreground shadow-lg">
+          <div className="flex items-center gap-3"><p role="status">{notice.text}</p>{notice.undoId && <Button type="button" variant="outline" size="sm" disabled={change.isPending} onClick={() => notice.undoId && change.mutate({ action: 'restore', id: notice.undoId, undo: true })}>{restoringId === notice.undoId ? '正在恢复…' : notice.error ? '重试撤销' : '撤销'}</Button>}</div>
+          {notice.error != null && <ErrorMessage error={notice.error} />}
+        </motion.div>}
+      </AnimatePresence>
 
-      {modal && <Dialog title={modal.kind === 'preview' ? basename(modal.path) : editing ? '文件操作' : '新建文件夹'} description={editing ? modal.path : undefined} onClose={() => { if (!change.isPending) closeModal(); }} busy={modal.kind !== 'preview' && change.isPending}>
-        {modal.kind === 'preview' ? <Preview key={`${modal.mountId}:${modal.path}`} mountId={modal.mountId} path={modal.path} /> : (
+      {modal && <Dialog wide={!!mediaKind} onKeyDown={event => {
+        if (mediaKind !== 'image' || event.defaultPrevented || (event.target instanceof HTMLElement && event.target.closest('[data-photo-scroll]'))) return;
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          event.preventDefault(); switchPhoto(event.key === 'ArrowLeft' ? previousPhoto : nextPhoto);
+        }
+      }} title={modal.kind === 'preview' ? basename(modal.path) : editing ? '文件操作' : '新建文件夹'} description={editing ? modal.path : undefined} onClose={() => { if (!change.isPending) closeModal(); }} busy={modal.kind !== 'preview' && change.isPending}>
+        {modal.kind === 'preview' ? mediaKind ? <div>
+          {mediaKind === 'image' && <div className="mb-2 flex items-center justify-between gap-2" tabIndex={0} aria-label="用左右方向键切换照片">
+            <Button size="sm" variant="outline" disabled={!previousPhoto} onClick={() => switchPhoto(previousPhoto)}>上一张</Button>
+            <span className="text-sm text-muted-foreground" aria-live="polite">{photoIndex >= 0 && `${photoIndex + 1} / ${photos.length}`}</span>
+            <Button size="sm" variant="outline" disabled={!nextPhoto} onClick={() => switchPhoto(nextPhoto)}>下一张</Button>
+          </div>}
+          <MediaPreview key={`${modal.mountId}:${modal.path}`} mountId={modal.mountId} path={modal.path} kind={mediaKind} />
+        </div> : <Preview key={`${modal.mountId}:${modal.path}`} mountId={modal.mountId} path={modal.path} /> : (
           <form className="space-y-3" onSubmit={save}>
             <div className="space-y-1.5">
               <label htmlFor="file-edit-name" className="block text-sm font-medium">名称</label>

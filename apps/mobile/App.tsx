@@ -11,15 +11,14 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, NativeModules, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Pressable} from './ui/Controls';
 import {GestureHandlerRootView} from 'react-native-gesture-handler';
-import {Entrance, MotionModal, MotionProvider} from './ui/Motion';
+import {Entrance, MotionModal, MotionProvider, useDelayedUnmount} from './ui/Motion';
 import {CloudPhotoPreview} from './ui/PhotoPreview';
 import {DialogProvider, useDialog} from './ui/Dialog';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {useStore} from 'zustand';
 import {createStore} from 'zustand/vanilla';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
-import {Ambient, Chevron, Mark, Notice, NoticeText, Tag, TabIcon, Tile, cardShadow, colors, glassShadow} from './Theme';
-import {AnimatedIcon} from './ui/animated-icon';
+import {Chevron, Mark, Notice, NoticeText, Tag, TabIcon, Tile, cardShadow, colors, glassShadow, typeScale, radii} from './Theme';
 
 type Host = {id:string; name:string; host:string; port:number};
 type Session = {computer:Host; token:string; username:string};
@@ -30,18 +29,16 @@ type NetProbe = {reachable:boolean; latencyMs:number; error?:string; sameSubnet?
 type DiagData = {info?:ServerInfo; net?:NetInfo|null; probe?:NetProbe|null; trusted?:string|null; discovered?:Host[]; error?:string; trustError?:string};
 export type Tab = 'home' | 'files' | 'transfers' | 'mine';
 const tabOrder: Tab[] = ['home', 'files', 'transfers', 'mine'];
-// 依据标签顺序判断切换方向：向前（右侧）进入的页面从右滑入，向后从左滑入。
-const tabSlide = (from: Tab, to: Tab) => {
-  const delta = tabOrder.indexOf(to) - tabOrder.indexOf(from);
-  return delta > 0 ? 22 : -22;
-};
+// 标签页切换的横向位移量：向前（右侧）进入的页面从右滑入，向后从左滑入，旧页同向滑出。
+const slideOffset = 44;
 const noop = () => Promise.resolve(undefined);
 const noopStr = () => Promise.resolve('');
 const lan = (NativeModules.UnispaceLan ?? {
-  discover: () => Promise.resolve([]), resolveHost: noopStr, deviceName: noopStr, appVersion: noopStr,
+  discover: () => Promise.resolve([]), resolveHost: noopStr, deviceName: noopStr, appVersion: noopStr, setDeviceName: noop,
   recall: () => Promise.resolve(null), remember: noop, forget: () => Promise.resolve(false),
 }) as {
   discover():Promise<Host[]>; resolveHost(host:string):Promise<string>; deviceName():Promise<string>; appVersion?():Promise<string>;
+  setDeviceName?(name:string):Promise<boolean>;
   recall():Promise<string|null>; remember(value:string):Promise<void>; forget():Promise<boolean>;
   networkInfo?():Promise<NetInfo>; diagnose?(host:string, port:number, timeoutMs:number):Promise<NetProbe>;
   trustCertificate?(serverId:string, host:string, port:number, fingerprint:string):Promise<string>;
@@ -114,9 +111,24 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
   const [localBackupOpen,setLocalBackupOpen] = useState(false);
   const [localAlbumOpen,setLocalAlbumOpen] = useState(false);
   const {tab, backupOpen} = navigation ?? {tab: localTab, backupOpen: localBackupOpen};
-  // 记录上一个标签页，用于计算切换方向（渲染时仍是旧值，提交后更新）。
-  const previousTab = useRef<Tab>(tab);
-  useEffect(() => { previousTab.current = tab; }, [tab]);
+  // 记录最近一次标签切换（新页 + 进入方向、旧页），旧页保留一帧用于退出动画。
+  const [tabHistory, setTabHistory] = useState<{tab: Tab; side: number}[]>(() => [{tab, side: 0}]);
+  useEffect(() => {
+    setTabHistory(prev => {
+      if (prev[0].tab === tab) return prev;
+      const side = tabOrder.indexOf(tab) > tabOrder.indexOf(prev[0].tab) ? 1 : -1;
+      return [{tab, side}, ...prev.slice(0, 1)];
+    });
+  }, [tab]);
+  const tabExitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (tabHistory.length < 2) return;
+    // 新页滑入、旧页滑出动画结束后，移除临时保留的旧页，避免其持续挂载与重复请求。
+    tabExitTimer.current = setTimeout(() => {
+      setTabHistory(h => (h.length > 1 ? [h[0]] : h));
+    }, 240);
+    return () => { if (tabExitTimer.current) clearTimeout(tabExitTimer.current); };
+  }, [tabHistory]);
   const albumOpen = navigation?.albumOpen ?? localAlbumOpen;
   const setAlbumOpen = navigation?.setAlbumOpen ?? setLocalAlbumOpen;
   const routeNavigate = navigation?.navigate;
@@ -141,13 +153,24 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
   const [pairProgress,setPairProgress] = useState('');
   const [savingPair,setSavingPair] = useState(false);
   const [message,setMessage] = useState('');
+  const [nameOpen,setNameOpen] = useState(false);
+  const [nameDraft,setNameDraft] = useState('');
+  const [nameBusy,setNameBusy] = useState(false);
   const [homePhoto,setHomePhoto] = useState<{file:HomeFileTarget; session:Session} | null>(null);
+  const [quickUploadBusy, setQuickUploadBusy] = useState(false);
+  // 手动重连进行中的视觉状态：点击后立即给出「正在连接…」反馈，避免失败时错误提示突然出现。
+  const [reconnecting, setReconnecting] = useState(false);
+  const reconnectStarted = useRef(0);
+  const quickUploadInFlight = useRef(false);
   const scanInFlight = useRef<Promise<Host[]>|null>(null);
   const activePair = useRef(0);
   const pairingInFlight = useRef(false);
   const remembered = useRef<Session|null>(null);
   const reconnectInFlight = useRef(false);
   const appUpdate = useAppUpdate();
+  // 备份/相册整页覆盖层：关闭时先播退出动画再卸载，避免整页切换生硬硬切。
+  const backupLayer = useDelayedUnmount(backupOpen);
+  const albumLayer = useDelayedUnmount(albumOpen);
 
   const requirePairing = useCallback((target:Host) => {
     remembered.current = null;
@@ -330,8 +353,14 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
     const trusted = remembered.current;
     if (!trusted || reconnectInFlight.current) return;
     reconnectInFlight.current = true;
+    const attempt = ++reconnectStarted.current;
+    setReconnecting(true);
     try { await connect(trusted, trusted.computer, true); }
-    finally { reconnectInFlight.current = false; }
+    finally {
+      reconnectInFlight.current = false;
+      // 本次手动重连结束才清除状态，避免后台自动重连影响界面反馈。
+      if (reconnectStarted.current === attempt) setReconnecting(false);
+    }
   };
 
   const openDiagnostics = async () => {
@@ -414,6 +443,13 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
     return ()=>{active = false;};
   },[session,online]);
 
+  const mediaSource = useCallback((mountId:string, path:string) => {
+    if (!session || !localIp(session.computer.host) || !Number.isInteger(session.computer.port) || session.computer.port < 1 || session.computer.port > 65535) {
+      return {uri:'', headers:{}} as {uri:string; headers:Record<string,string>};
+    }
+    return {uri:`http://${session.computer.host}:${session.computer.port}/api/v1/fs/media?mountId=${encodeURIComponent(mountId)}&path=${encodeURIComponent(path)}`, headers:{Authorization:`Bearer ${session.token}`}};
+  }, [session]);
+
   const backup = useBackup(session, online, filesApi);
 
   const forget = async () => {
@@ -429,6 +465,22 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
     {text: '取消', style: 'cancel'},
     {text: '解除配对', style: 'destructive', onPress: () => forget().catch(() => setMessage('无法解除配对，请重试。'))},
   ]);
+  const saveDeviceName = async () => {
+    const name = nameDraft.trim();
+    if (!name || name.length > 32 || nameBusy) return;
+    setNameBusy(true);
+    try {
+      await lan.setDeviceName?.(name);
+      setDeviceName(name);
+      // 已连接时同步到电脑：更新设备列表显示名与相册备份任务里的设备名。
+      if (session && online) {
+        await filesApi('/auth/device-name', {name}, 'PATCH').catch(() => undefined);
+      }
+      setNameOpen(false);
+    } finally {
+      setNameBusy(false);
+    }
+  };
   const back = () => {
     if (savingPair) return;
     activePair.current++;
@@ -438,6 +490,28 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
 
   if (session && !selected) {
     const openTab = (next: Tab) => navigate(next);
+    const openQuickUpload = () => {
+      if (!store.getState().online || quickUploadInFlight.current) return;
+      const upload = (images: boolean) => {
+        const current = store.getState();
+        if (!current.online || current.session?.token !== session.token || quickUploadInFlight.current) return;
+        quickUploadInFlight.current = true;
+        setQuickUploadBusy(true);
+        void pickUploads(session, 'personal', '', images).then(count => {
+          if (count && store.getState().session?.token === session.token) openTab('transfers');
+        }).catch(() => {
+          if (store.getState().session?.token === session.token) showDialog('无法上传', '请检查电脑连接后重试。');
+        }).finally(() => {
+          quickUploadInFlight.current = false;
+          setQuickUploadBusy(false);
+        });
+      };
+      showDialog('快捷上传', '所选文件将上传到「我的空间」根目录。若要上传到其他文件夹，请在文件页打开目标文件夹。', [
+        {text:'取消', style:'cancel'},
+        {text:'选择文件', onPress:()=>upload(false)},
+        {text:'选择照片', onPress:()=>upload(true)},
+      ]);
+    };
     const openAllFiles = () => {
       setFilesIntent({type: 'browse', token: Date.now()});
       openTab('files');
@@ -461,69 +535,102 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
       onUpdate={()=>{appUpdate.install().catch(()=>undefined);}}
       onDismiss={()=>{appUpdate.dismiss().catch(()=>undefined);}}
     /> : null;
+    // 上一标签页（切换动画期间保留一帧，用于滑出）。
+    const previousTab = tabHistory[1]?.tab ?? null;
+    const renderTabContent = (page: Tab) => (
+      page === 'home' ? <HomeScreen api={filesApi} connectionId={session.computer.id} hostName={session.computer.name} hostAddress={`${session.computer.host}:${session.computer.port}`} online={online} backup={backup}
+        reconnect={reconnectTrusted} reconnecting={reconnecting} openFiles={openAllFiles} openCategory={openCategory} openFile={openFile} openBackup={openBackup}
+        updateBanner={updateBanner}/>
+      : page === 'files' ? <View style={styles.offlineScreen}>
+          <View style={styles.phoneHead}><View><Text style={styles.phoneTitle}>文件</Text><Text style={styles.phoneSub}>{session.computer.name} · 离线</Text></View></View>
+          <View style={styles.emptyCard}><Mark icon={'server'}/><Text style={styles.heroTitle}>电脑暂时离线</Text><Text style={styles.copy}>重新连接后即可继续浏览家庭空间。</Text><Action label={reconnecting ? '正在连接…' : '重新连接'} disabled={reconnecting} onPress={reconnectTrusted}/></View>
+        </View>
+      : page === 'transfers' ? <Transfers session={session}/>
+      : <ScrollView contentContainerStyle={styles.screen}>
+          <View style={styles.phoneHead}><View><Text style={styles.phoneTitle}>我的</Text><Text style={styles.phoneSub}>{session.username} · 家庭云盘</Text></View><Tag label={online ? '在线' : '离线'} dot tone={online ? 'info' : 'neutral'}/></View>
+          {message !== '' ? <Notice tone={online?'info':'warn'}><NoticeText tone={online?'info':'warn'}>{message}</NoticeText></Notice> : null}
+          <Pressable accessibilityRole={online ? undefined : 'button'} accessibilityState={{disabled: !online && reconnecting}} onPress={online ? undefined : reconnectTrusted} style={({pressed})=>[styles.hostCard, !online&&pressed&&styles.rowPressed]}>
+            <View style={styles.hostCardHead}>
+              <Tile icon={'monitor'}/>
+              <View style={styles.hostCardCopy}><Text style={styles.hostName}>{session.computer.name}</Text><Text style={styles.copy}>{reconnecting ? '正在连接…' : online ? '已连接' : '电脑离线'} · {session.username}</Text></View>
+              <Tag label={online ? '在线' : '离线'} dot tone={online ? 'info' : 'neutral'}/>
+            </View>
+            <View style={styles.hostAddress}><Text style={styles.rowLabel}>局域网地址</Text><Text style={styles.mono}>{session.computer.host}:{session.computer.port}</Text></View>
+          </Pressable>
+          <View style={styles.panel}>
+            {nameOpen ? <View style={styles.rowMain}>
+              <Text style={styles.fieldLabel}>设备名称</Text>
+              <TextInput accessibilityLabel="设备名称" value={nameDraft} onChangeText={setNameDraft} maxLength={32} autoCorrect={false} editable={!nameBusy} style={styles.input}/>
+              <Text style={styles.copy}>手机在电脑上的显示名称，最长 32 个字符。{online ? '保存后电脑的设备列表与相册备份会同步更新。' : '保存后，连接电脑时会同步到电脑。'}</Text>
+              <View style={[styles.row, {justifyContent:'space-between'}]}>
+                <Action label="取消" secondary disabled={nameBusy} onPress={()=>setNameOpen(false)}/>
+                <Action label={nameBusy ? '保存中…' : '保存'} disabled={nameBusy || !nameDraft.trim()} onPress={saveDeviceName}/>
+              </View>
+            </View> : <Pressable accessibilityRole="button" onPress={()=>{setNameDraft(deviceName); setNameOpen(true);}} style={({pressed})=>[styles.row, pressed&&styles.rowPressed]}>
+              <View style={styles.rowMain}><Text style={styles.rowLabel}>设备名称</Text><Text style={styles.copy}>{deviceName} · 手机在电脑上的显示名</Text></View>
+              <Chevron/>
+            </Pressable>}
+          </View>
+          <View style={styles.panel}>
+            <Pressable accessibilityRole="button" onPress={openBackup} style={({pressed})=>[styles.row, pressed&&styles.rowPressed]}>
+              <View style={styles.rowMain}><Text style={styles.rowLabel}>备份设置</Text><Text style={styles.copy}>相册、备份位置与条件</Text></View>
+              <Chevron/>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={()=>{openDiagnostics().catch(()=>undefined);}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}>
+              <View style={styles.rowMain}><Text style={styles.rowLabel}>连接诊断</Text><Text style={styles.copy}>{online ? 'Wi-Fi、网段、端口与证书指纹' : '等待电脑重新上线'}</Text></View>
+              <Tag label={online ? '正常' : '等待'} dot tone={online ? 'success' : 'warn'}/>
+              <Chevron/>
+            </Pressable>
+          </View>
+          {updateBanner}
+          <View style={styles.panel}>
+            <View style={styles.row}>
+              <View style={styles.rowMain}><Text style={styles.rowLabel}>关于 UniSpace</Text><Text style={styles.copy}>{`手机端 v${appVersion || '0.1.0'}${serverVersion ? ` · 电脑端 v${serverVersion}` : ''}`}</Text></View>
+              <Tag label="局域网" tone="neutral"/>
+            </View>
+            <View style={[styles.row, styles.rowDivider]}>
+              <View style={styles.rowMain}><Text style={styles.rowLabel}>数据留在自己家</Text><Text style={styles.copy}>文件和备份只保存在你的电脑，不经过云端，局域网内不限速访问。</Text></View>
+            </View>
+          </View>
+          <Pressable accessibilityRole="button" onPress={confirmForget} style={({pressed})=>[styles.dangerButton, pressed&&styles.dim]}>
+            <Text style={styles.dangerText}>解除此手机的配对</Text>
+          </Pressable>
+        </ScrollView>
+    );
     return <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.ambient}/>
-      <Ambient/>
       {homePhoto?.session === session && tab === 'home' && !backupOpen && !albumOpen &&
-        <CloudPhotoPreview target={homePhoto.file} api={filesApi} onClose={() => setHomePhoto(null)}
+        <CloudPhotoPreview target={homePhoto.file} api={filesApi} mediaSource={mediaSource} onClose={() => setHomePhoto(null)}
           download={() => queueTransfer(session, {...homePhoto.file, direction:'download'})} onDownloaded={() => openTab('transfers')}/>}
       <View style={styles.workspaceBody}>
-        {backupOpen && <Entrance variant="panel" style={styles.workspaceBody}><Backup api={filesApi} model={backup} online={online} deviceName={deviceName} back={()=>setBackupOpen(false)}/></Entrance>}
-        {albumOpen && <Entrance variant="panel" style={styles.workspaceBody}><Albums api={filesApi} model={backup} online={online} openBackup={()=>{setAlbumOpen(false);setBackupOpen(true);}} back={()=>setAlbumOpen(false)}/></Entrance>}
+        {backupLayer.mounted && <Entrance variant="panel" visible={backupLayer.visible} exit={!backupLayer.visible}
+          pointerEvents={backupLayer.visible ? 'auto' : 'none'} style={[styles.workspaceBody, styles.layer]}>
+          <Backup api={filesApi} model={backup} online={online} deviceName={deviceName} back={()=>setBackupOpen(false)}/>
+        </Entrance>}
+        {albumLayer.mounted && <Entrance variant="panel" visible={albumLayer.visible} exit={!albumLayer.visible}
+          pointerEvents={albumLayer.visible ? 'auto' : 'none'} style={[styles.workspaceBody, styles.layer]}>
+          <Albums api={filesApi} mediaSource={mediaSource} model={backup} online={online}
+            download={(mountId,path,name,size)=>queueTransfer(session,{direction:'download',mountId,path,name,size})}
+            onDownloaded={()=>{setAlbumOpen(false);openTab('transfers');}} openBackup={()=>{setAlbumOpen(false);setBackupOpen(true);}} back={()=>setAlbumOpen(false)}/>
+        </Entrance>}
         <Entrance variant="tab" visible={!backupOpen && !albumOpen && tab === 'files' && online}
           style={[styles.workspaceBody, (backupOpen || albumOpen || tab !== 'files' || !online) && styles.hidden]}>
-          <Files key={session.token} api={filesApi} hostName={session.computer.name} intent={filesIntent} active={!backupOpen && !albumOpen && tab === 'files' && online}
+          <Files key={session.token} api={filesApi} hostName={session.computer.name} intent={filesIntent} online={online}
+            mediaSource={mediaSource}
+            previewEnabled={!backupOpen && !albumOpen && tab === 'files'} active={!backupOpen && !albumOpen && tab === 'files' && online}
             upload={(mountId,path,images)=>pickUploads(session,mountId,path,images)}
             download={(mountId,path,name,size)=>queueTransfer(session,{direction:'download',mountId,path,name,size})}
             showTransfers={()=>openTab('transfers')}/>
         </Entrance>
         {!backupOpen && !albumOpen && (tab !== 'files' || !online) &&
-          <Entrance key={tab} variant="slide" slideFrom={tabSlide(previousTab.current, tab)} style={styles.workspaceBody}>
-          {tab === 'home' ? <HomeScreen api={filesApi} connectionId={session.computer.id} hostName={session.computer.name} online={online} backup={backup}
-            reconnect={reconnectTrusted} openFiles={openAllFiles} openCategory={openCategory} openFile={openFile} openBackup={openBackup}
-            updateBanner={updateBanner}/> : null}
-          {tab === 'files' && !online ? <View style={styles.offlineScreen}>
-            <View style={styles.phoneHead}><View><Text style={styles.phoneTitle}>文件</Text><Text style={styles.phoneSub}>{session.computer.name} · 离线</Text></View></View>
-            <View style={styles.emptyCard}><Mark icon={'server'}/><Text style={styles.heroTitle}>电脑暂时离线</Text><Text style={styles.copy}>重新连接后即可继续浏览家庭空间。</Text><Action label="重新连接" onPress={reconnectTrusted}/></View>
-          </View> : null}
-          {tab === 'transfers' ? <Transfers session={session}/> : null}
-          {tab === 'mine' ? <ScrollView contentContainerStyle={styles.screen}>
-            <View style={styles.phoneHead}><View><Text style={styles.phoneTitle}>我的</Text><Text style={styles.phoneSub}>{session.username} · 家庭云盘</Text></View><Tag label={online ? '在线' : '离线'} dot tone={online ? 'default' : 'warn'}/></View>
-            {message !== '' ? <Notice tone={online?'info':'warn'}><NoticeText tone={online?'info':'warn'}>{message}</NoticeText></Notice> : null}
-            <Pressable accessibilityRole={online ? undefined : 'button'} onPress={online ? undefined : reconnectTrusted} style={({pressed})=>[styles.hostCard, !online&&pressed&&styles.rowPressed]}>
-              <View style={styles.hostCardHead}>
-                <Tile icon={'monitor'}/>
-                <View style={styles.hostCardCopy}><Text style={styles.hostName}>{session.computer.name}</Text><Text style={styles.copy}>{online ? '已连接' : '电脑离线'} · {session.username}</Text></View>
-                <Tag label={online ? '在线' : '离线'} dot tone={online ? 'default' : 'warn'}/>
-              </View>
-              <View style={styles.hostAddress}><Text style={styles.rowLabel}>局域网地址</Text><Text style={styles.mono}>{session.computer.host}:{session.computer.port}</Text></View>
-            </Pressable>
-            <View style={styles.panel}>
-              <Pressable accessibilityRole="button" onPress={openBackup} style={({pressed})=>[styles.row, pressed&&styles.rowPressed]}>
-                <View style={styles.rowMain}><Text style={styles.rowLabel}>备份设置</Text><Text style={styles.copy}>相册、备份位置与条件</Text></View>
-                <Chevron/>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={()=>{openDiagnostics().catch(()=>undefined);}} style={({pressed})=>[styles.row, styles.rowDivider, pressed&&styles.rowPressed]}>
-                <View style={styles.rowMain}><Text style={styles.rowLabel}>连接诊断</Text><Text style={styles.copy}>{online ? 'Wi-Fi、网段、端口与证书指纹' : '等待电脑重新上线'}</Text></View>
-                <Tag label={online ? '正常' : '等待'} dot tone={online ? 'default' : 'warn'}/>
-                <Chevron/>
-              </Pressable>
-            </View>
-            {updateBanner}
-            <View style={styles.panel}>
-              <View style={styles.row}>
-                <View style={styles.rowMain}><Text style={styles.rowLabel}>关于 UniSpace</Text><Text style={styles.copy}>{`手机端 v${appVersion || '0.1.0'}${serverVersion ? ` · 电脑端 v${serverVersion}` : ''}`}</Text></View>
-                <Tag label="局域网" tone="neutral"/>
-              </View>
-              <View style={[styles.row, styles.rowDivider]}>
-                <View style={styles.rowMain}><Text style={styles.rowLabel}>数据留在自己家</Text><Text style={styles.copy}>文件和备份只保存在你的电脑，不经过云端，局域网内不限速访问。</Text></View>
-              </View>
-            </View>
-            <Pressable accessibilityRole="button" onPress={confirmForget} style={({pressed})=>[styles.dangerButton, pressed&&styles.dim]}>
-              <Text style={styles.dangerText}>解除此手机的配对</Text>
-            </Pressable>
-          </ScrollView> : null}
-        </Entrance>}
+          <View style={styles.workspaceBody}>
+            {previousTab ? <Entrance variant="slide" visible exit slideFrom={-tabHistory[0].side * slideOffset} style={[styles.workspaceBody, {pointerEvents: 'none'}]}>
+              {renderTabContent(previousTab)}
+            </Entrance> : null}
+            <Entrance key={tab} variant="slide" visible slideFrom={tabHistory[0].side * slideOffset} style={styles.workspaceBody}>
+              {renderTabContent(tab)}
+            </Entrance>
+          </View>}
       </View>
       {!backupOpen && !albumOpen && <MotionModal visible={diagnostics} transparent onRequestClose={()=>setDiagnostics(false)}>
         <View style={styles.diagOverlay}><Entrance variant="sheet" visible={diagnostics} style={styles.diagMotion} accessibilityViewIsModal><ScrollView contentContainerStyle={styles.diagSheet}>
@@ -537,14 +644,14 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
             <Text style={styles.diagSection}>当前网络</Text>
             <View style={styles.row}><View style={styles.rowMain}><Text style={styles.rowLabel}>Wi-Fi 名称</Text><Text style={styles.copy}>{diagData.net.ssid || '未授权读取或非 Wi-Fi 连接'}</Text></View></View>
             <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>本机 IP</Text><Text style={styles.mono}>{diagData.net.localIp || '未知'}{diagData.net.prefixLength ? ` /${diagData.net.prefixLength}` : ''}</Text></View></View>
-            <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>与电脑同网段</Text><Text style={styles.copy}>{diagData.probe?.sameSubnet ? '是' : '否或无法判断'}</Text></View><Tag label={diagData.probe?.sameSubnet ? '同网段' : '需检查'} dot tone={diagData.probe?.sameSubnet ? 'default' : 'warn'}/></View>
-            <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>端口连通性</Text><Text style={styles.copy}>{diagData.probe?.reachable ? `可连接 ${session.computer.host}:${session.computer.port} · ${diagData.probe.latencyMs} ms` : diagData.probe?.error || '无法连接'}</Text></View><Tag label={diagData.probe?.reachable ? '正常' : '失败'} dot tone={diagData.probe?.reachable ? 'default' : 'warn'}/></View>
+            <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>与电脑同网段</Text><Text style={styles.copy}>{diagData.probe?.sameSubnet ? '是' : '否或无法判断'}</Text></View><Tag label={diagData.probe?.sameSubnet ? '同网段' : '需检查'} dot tone={diagData.probe?.sameSubnet ? 'success' : 'warn'}/></View>
+            <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>端口连通性</Text><Text style={styles.copy}>{diagData.probe?.reachable ? `可连接 ${session.computer.host}:${session.computer.port} · ${diagData.probe.latencyMs} ms` : diagData.probe?.error || '无法连接'}</Text></View><Tag label={diagData.probe?.reachable ? '正常' : '失败'} dot tone={diagData.probe?.reachable ? 'success' : 'warn'}/></View>
             <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>mDNS / UDP 发现</Text><Text style={styles.copy}>{diagData.discovered ? `发现 ${diagData.discovered.length} 台电脑${diagData.discovered.some(item=>item.id===session.computer.id) ? '，包含当前电脑' : ''}` : '未执行'}</Text></View></View>
           </View> : null}
           {diagData?.info ? <View style={styles.panel}>
             <Text style={styles.diagSection}>电脑与 HTTPS 证书</Text>
             <View style={styles.row}><View style={styles.rowMain}><Text style={styles.rowLabel}>电脑名称</Text><Text style={styles.copy}>{diagData.info.name || session.computer.name} · v{diagData.info.version || '—'}</Text></View></View>
-            <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>HTTPS 服务</Text><Text style={styles.copy}>{diagData.info.httpsEnabled ? `已开启 · 端口 ${diagData.info.httpsPort ?? session.computer.port + 2}` : '未开启（局域网 HTTP）'}</Text></View><Tag label={diagData.info.httpsEnabled ? 'HTTPS' : 'HTTP'} dot tone={diagData.info.httpsEnabled ? 'default' : 'neutral'}/></View>
+            <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>HTTPS 服务</Text><Text style={styles.copy}>{diagData.info.httpsEnabled ? `已开启 · 端口 ${diagData.info.httpsPort ?? session.computer.port + 2}` : '未开启（局域网 HTTP）'}</Text></View><Tag label={diagData.info.httpsEnabled ? 'HTTPS' : 'HTTP'} dot tone={diagData.info.httpsEnabled ? 'success' : 'neutral'}/></View>
             {diagData.info.httpsFingerprint ? <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>证书指纹（SHA-256）</Text><Text style={styles.diagFingerprint}>{diagData.info.httpsFingerprint}</Text></View></View> : null}
             {diagData.info.httpsFingerprint ? <View style={[styles.row, styles.rowDivider]}><View style={styles.rowMain}><Text style={styles.rowLabel}>指纹信任状态</Text><Text style={styles.copy}>{normalizePrint(diagData.trusted) === normalizePrint(diagData.info.httpsFingerprint) ? '已确认并固定此指纹' : diagData.trusted ? '指纹已变化，请重新确认' : '尚未确认'}</Text></View>{normalizePrint(diagData.trusted) === normalizePrint(diagData.info.httpsFingerprint) ? <Tag label="已信任" dot/> : <Action label="核对并信任" onPress={trustDiagnosticCertificate}/>}</View> : null}
             {diagData.trustError ? <View style={styles.diagNotice}><Notice tone="warn"><NoticeText tone="warn">{diagData.trustError}</NoticeText></Notice></View> : null}
@@ -555,17 +662,27 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
         <View style={styles.tabBar} accessibilityRole="tablist">
           {tabs.map(([key,label])=>{
             const active = tab===key;
-            return <Pressable key={key} accessibilityRole="tab" accessibilityState={{selected:active}} onPress={()=>openTab(key)} style={[styles.tab, active&&styles.activeTab]}>
-              <TabIcon name={key} color={active?colors.accentStrong:colors.ink3}/>
-              <Text style={[styles.tabText, active&&styles.activeTabText]}>{label}</Text>
-            </Pressable>;
+            return <React.Fragment key={key}>
+              {key === 'transfers' && <View style={styles.tabCenter}>
+                <Pressable accessibilityRole="button" accessibilityLabel="快捷上传"
+                  accessibilityHint={online ? '选择文件或照片，上传到我的空间' : '连接电脑后可用'}
+                  accessibilityState={{disabled:!online || quickUploadBusy, busy:quickUploadBusy}} disabled={!online || quickUploadBusy}
+                  onPress={openQuickUpload} style={({pressed})=>[styles.tabFab, (pressed || !online || quickUploadBusy) && styles.dim]}>
+                  <Text accessible={false} style={styles.tabPlus}>+</Text>
+                </Pressable>
+              </View>}
+              <Pressable accessibilityRole="tab" accessibilityState={{selected:active}} onPress={()=>openTab(key)} style={styles.tab}>
+                <TabIcon name={key} size={22} color={active?colors.accent:colors.ink3}/>
+                <Text style={[styles.tabText, active&&styles.activeTabText]}>{label}</Text>
+              </Pressable>
+            </React.Fragment>;
           })}
         </View>
       </View>}
     </SafeAreaView>;
   }
 
-  return <SafeAreaView style={styles.safe}><StatusBar barStyle="dark-content" backgroundColor={colors.ambient}/><Ambient/>
+  return <SafeAreaView style={styles.safe}><StatusBar barStyle="dark-content" backgroundColor={colors.ambient}/>
     <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
       <Text style={styles.brand}>UniSpace</Text>
       <Text accessibilityRole="header" style={styles.title}>{selected ? '连接电脑' : session && online ? '家庭云盘' : '附近的电脑'}</Text>
@@ -606,7 +723,7 @@ export function Workspace({navigation}: {navigation?: Navigation}) {
         </View>
         <Action label="解除此手机的配对" secondary onPress={confirmForget}/>
       </View> : <View style={styles.group}>
-        {session && <Pressable accessibilityRole="button" style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]} onPress={reconnectTrusted}><Tile icon={'monitor'}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{session.computer.name}</Text><Text style={styles.copy}>已信任 · 离线，点按连接</Text></View><Chevron/></Pressable>}
+        {session && <Pressable accessibilityRole="button" accessibilityState={{disabled: reconnecting}} disabled={reconnecting} style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]} onPress={reconnectTrusted}><Tile icon={'monitor'}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{session.computer.name}</Text><Text style={styles.copy}>{reconnecting ? '正在连接…' : '已信任 · 离线，点按连接'}</Text></View><Chevron/></Pressable>}
         {hosts.filter(host=>host.id!==session?.computer.id).map(host=><Pressable accessibilityRole="button" key={host.id} onPress={()=>choose(host)} style={({pressed})=>[styles.hostRow, pressed&&styles.rowPressed]}><Tile icon={'monitor'}/><View style={styles.rowMain}><Text style={styles.rowLabel}>{host.name}</Text><Text style={styles.copy}>{host.host}:{host.port} · 可配对</Text></View><Chevron/></Pressable>)}
         {searching ? <View style={styles.searchState}><Text style={styles.copy}>正在查找家庭网络中的电脑…</Text></View> : <Action label="重新查找" secondary onPress={()=>resume()}/>}
         {manual ? <View style={styles.panel}>
@@ -631,14 +748,17 @@ const styles=StyleSheet.create({
   workspaceBody:{flex:1},
   screen:{paddingHorizontal:18,paddingTop:18,paddingBottom:26,gap:14},
   brand:{color:colors.accent,fontSize:13,fontWeight:'600',letterSpacing:.2},
-  title:{fontSize:28,fontWeight:'600',color:colors.ink,letterSpacing:-.6,marginTop:-8},
+  title:{...typeScale.title,marginTop:-8},
   phoneHead:{flexDirection:'row',alignItems:'flex-start',justifyContent:'space-between',gap:12,paddingTop:4,marginBottom:2},
-  phoneTitle:{fontSize:28,fontWeight:'600',color:colors.ink,letterSpacing:-.6},
+  phoneTitle:typeScale.title,
   phoneSub:{marginTop:4,color:colors.ink2,fontSize:12.5},
   hidden:{display:'none'},
+  // 整页覆盖层：绝对定位铺满工作区，退出动画期间下层标签页同步显现。
+  // 背景与根容器一致，避免覆盖层透明露出下层内容。
+  layer:{position:'absolute',top:0,left:0,right:0,bottom:0,backgroundColor:colors.ambient},
   offlineScreen:{flex:1,paddingHorizontal:18,paddingTop:18},
   emptyCard:{marginTop:28,alignItems:'center',gap:12,padding:24,borderRadius:22,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
-  heroPanel:{gap:10,padding:16,borderRadius:22,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
+  heroPanel:{gap:10,padding:16,borderRadius:radii.panel,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
   heroTop:{flexDirection:'row',alignItems:'center',gap:12},
   heroCopy:{flex:1,minWidth:0,gap:3},
   heroTitle:{fontSize:20,fontWeight:'600',color:colors.ink,letterSpacing:-.3},
@@ -654,7 +774,7 @@ const styles=StyleSheet.create({
   rowMain:{flex:1,minWidth:0,gap:3},
   rowLabel:{color:colors.ink,fontSize:15,fontWeight:'500'},
   action:{minHeight:48,alignItems:'center',justifyContent:'center',paddingHorizontal:16,borderRadius:13},
-  primaryAction:{backgroundColor:colors.accent,shadowColor:'#48586C',shadowOpacity:.18,shadowRadius:12,shadowOffset:{width:0,height:4},elevation:3},
+  primaryAction:{backgroundColor:colors.cta,shadowColor:colors.accent,shadowOpacity:.3,shadowRadius:12,shadowOffset:{width:0,height:5},elevation:3},
   actionText:{color:'#FFFFFF',fontSize:15,fontWeight:'600'},
   secondary:{backgroundColor:colors.card,borderWidth:1,borderColor:colors.glassBorder,...cardShadow},
   secondaryText:{color:colors.ink,fontSize:15,fontWeight:'500'},
@@ -672,10 +792,12 @@ const styles=StyleSheet.create({
   dangerText:{color:colors.danger,fontSize:15,fontWeight:'600'},
   onlineDot:{width:10,height:10,borderRadius:5,backgroundColor:colors.success,marginTop:10},
   offlineDot:{backgroundColor:colors.warning},
-  tabWrap:{paddingHorizontal:16,paddingTop:4,paddingBottom:12},
-  tabBar:{flexDirection:'row',alignItems:'center',gap:4,padding:6,borderRadius:32,borderWidth:1,borderColor:'rgba(255,255,255,0.9)',backgroundColor:colors.glassStrong,...glassShadow},
-  tab:{flex:1,minHeight:52,alignItems:'center',justifyContent:'center',gap:3,borderRadius:999},
-  activeTab:{backgroundColor:colors.accentSoft,shadowColor:'#2D3748',shadowOpacity:.08,shadowRadius:6,shadowOffset:{width:0,height:1},elevation:1},
+  tabWrap:{paddingHorizontal:18,paddingTop:8,paddingBottom:10,alignItems:'center'},
+  tabBar:{width:'100%',maxWidth:348,minHeight:60,flexDirection:'row',alignItems:'center',paddingHorizontal:4,paddingVertical:4,borderRadius:radii.pill,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.glassStrong,...glassShadow},
+  tab:{flex:1,flexBasis:0,minWidth:0,minHeight:44,alignItems:'center',justifyContent:'center',gap:2,paddingVertical:2},
+  tabCenter:{flex:1,flexBasis:0,minWidth:0,alignItems:'center'},
+  tabFab:{width:48,height:48,borderRadius:radii.pill,marginTop:-16,backgroundColor:colors.cta,alignItems:'center',justifyContent:'center',shadowColor:colors.accent,shadowOpacity:.32,shadowRadius:12,shadowOffset:{width:0,height:6},elevation:5},
+  tabPlus:{fontSize:26,lineHeight:30,color:'#fff',includeFontPadding:false},
   tabText:{fontSize:11,fontWeight:'500',color:colors.ink3},
   diagMotion:{maxHeight:'100%'},
   diagOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'rgba(38,44,54,0.28)'},

@@ -232,7 +232,7 @@ impl Spaces {
         }))
     }
 
-    fn record_view(&self, mount_id: &str, rel: &str) -> Result<(), FileError> {
+    pub(crate) fn record_view(&self, mount_id: &str, rel: &str) -> Result<(), FileError> {
         self.db.execute(
             "INSERT INTO file_recent_views (owner,mount_id,rel,viewed_at) VALUES (?1,?2,?3,?4)
              ON CONFLICT(owner,mount_id,rel) DO UPDATE SET viewed_at=excluded.viewed_at",
@@ -1403,6 +1403,7 @@ mod tests {
             &root,
             crate::store::SetupInput {
                 root: root.clone(),
+                name: "Test PC".into(),
                 username: "owner".into(),
                 password: "test-password".into(),
                 shared: None,
@@ -1429,6 +1430,7 @@ mod tests {
             .unwrap();
         let settings = Settings {
             root,
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,
@@ -1470,6 +1472,7 @@ mod tests {
         Connection::open(root.join(".unispace/db.sqlite")).unwrap();
         let settings = Settings {
             root: root.canonicalize().unwrap(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,
@@ -1586,6 +1589,7 @@ mod tests {
         Connection::open(root.join(".unispace/db.sqlite")).unwrap();
         let settings = Settings {
             root: root.canonicalize().unwrap(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,
@@ -1628,6 +1632,7 @@ mod tests {
         Connection::open(root.join(".unispace/db.sqlite")).unwrap();
         let settings = Settings {
             root: root.canonicalize().unwrap(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,

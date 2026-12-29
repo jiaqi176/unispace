@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, DeviceEventEmitter, NativeModules, StyleSheet, Text, View} from 'react-native';
 import {Pressable} from './ui/Controls';
 import {useDialog} from './ui/Dialog';
+import {Fade} from './ui/Motion';
 import {cardShadow, colors} from './Theme';
 import {AnimatedIcon} from './ui/animated-icon';
 
@@ -163,6 +164,7 @@ export function UpdateBanner({
     ? (progress != null ? `下载 ${progress}%` : '下载中…')
     : '更新';
   return (
+    <Fade>
     <View accessibilityRole="summary" style={styles.banner}>
       <View style={styles.icon}><AnimatedIcon name="upload" size={16} color={colors.accent}/></View>
       <Text numberOfLines={1} style={styles.copy}>{`UniSpace ${update.version} 已可用`}</Text>
@@ -184,6 +186,7 @@ export function UpdateBanner({
         <Text style={styles.closeText}>×</Text>
       </Pressable>
     </View>
+    </Fade>
   );
 }
 

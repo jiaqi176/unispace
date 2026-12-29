@@ -1,12 +1,13 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {BackHandler, FlatList, Image, NativeModules, StyleSheet, Text, View} from 'react-native';
 import {Pressable} from './ui/Controls';
-import {Entrance, MotionModal, SelectionIndicator} from './ui/Motion';
+import {Fade, SelectionIndicator} from './ui/Motion';
 import {Notice, NoticeText, colors} from './Theme';
 import {AnimatedIcon} from './ui/animated-icon';
 import AlbumOptions, {defaultOptions, views, types, statuses, type Options} from './ui/AlbumOptions';
 import {allowPhotos} from './Backup';
 import {CloudPhotoPreview, LocalPhotoPreview, type CloudPhotoTarget} from './ui/PhotoPreview';
+import {VideoPreview, type MediaSource} from './ui/VideoPreview';
 import {DlnaButton} from './ui/Dlna';
 
 type Entry = {id:string; name:string; kind:string; size:number; mtime:number; date?:number; relativePath?:string; hasThumb?:boolean};
@@ -22,16 +23,6 @@ const albumBackup = NativeModules.UnispaceBackup as {
 
 const durationLabel = (seconds:number) => seconds >= 3600 ? `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds % 3600 / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
-function LocalPreviewImage({uri, name}: {uri:string; name:string}) {
-  const [image, setImage] = useState('');
-  useEffect(() => {
-    let current = true;
-    albumBackup?.assetCover(uri).then(value => { if (current && value) setImage(value); }).catch(() => undefined);
-    return () => { current = false; };
-  }, [uri]);
-  return image ? <Image accessibilityLabel={name} resizeMode="contain" style={styles.previewImage} source={{uri:image}}/> : <View style={[styles.previewLoading]}><Text style={styles.caption}>无法读取本机照片。</Text></View>;
-}
-
 function LocalArt({uri, name, video}: {uri:string; name:string; video:boolean}) {
   const [image, setImage] = useState('');
   useEffect(() => {
@@ -39,7 +30,7 @@ function LocalArt({uri, name, video}: {uri:string; name:string; video:boolean}) 
     albumBackup?.assetCover(uri).then(value => { if (current && value) setImage(value); }).catch(() => undefined);
     return () => { current = false; };
   }, [uri]);
-  return image ? <><Image accessibilityLabel={name} resizeMode="cover" style={styles.tileImage} source={{uri:image}}/>{video && <View style={styles.playBadge}><AnimatedIcon name="playPause" size={12} color="#FFFFFF"/></View>}</> : <View style={[styles.tile, styles.tileImage]}/>;
+  return image ? <><Fade style={styles.thumbFill} duration={220}><Image accessibilityLabel={name} resizeMode="cover" style={styles.tileImage} source={{uri:image}}/></Fade>{video && <View style={styles.playBadge}><AnimatedIcon name="playPause" size={12} color="#FFFFFF"/></View>}</> : <View style={[styles.tile, styles.tileImage]}/>;
 }
 
 
@@ -62,7 +53,7 @@ function albumRows<T>(items:T[], view:Options['view'], timestamp:(item:T)=>numbe
   });
 }
 
-function CloudThumb({api, item, contain}: {api:Api; item:Entry; contain?:boolean}) {
+function CloudThumb({api, item}: {api:Api; item:Entry}) {
   const [uri, setUri] = useState('');
   useEffect(() => {
     if (!item.hasThumb) { setUri(''); return; }
@@ -72,7 +63,7 @@ function CloudThumb({api, item, contain}: {api:Api; item:Entry; contain?:boolean
       .catch(() => undefined);
     return () => { current = false; };
   }, [api, item.hasThumb, item.relativePath, item.name]);
-  return uri ? <Image accessibilityLabel={item.name} resizeMode={contain ? "contain" : "cover"} style={styles.tileImage} source={{uri}}/> : <View style={styles.tile}/>;
+  return uri ? <Fade style={styles.thumbFill} duration={220}><Image accessibilityLabel={item.name} resizeMode="cover" style={styles.tileImage} source={{uri}}/></Fade> : <View style={styles.tile}/>;
 }
 
 function AlbumGrid<T>({rows, render, onEndReached, onRefresh, refreshing}: {
@@ -88,7 +79,7 @@ function AlbumGrid<T>({rows, render, onEndReached, onRefresh, refreshing}: {
     </View>}/>;
 }
 
-export default function Albums({api, model, online, openBackup, back}: {api:Api; model:{local:LocalState; own:Array<{config:{enabled:boolean}}>}; online:boolean; openBackup:()=>void; back:()=>void}) {
+export default function Albums({api, mediaSource, download, onDownloaded, model, online, openBackup, back}: {api:Api; mediaSource:MediaSource; download:(mountId:string,path:string,name:string,size:number)=>Promise<unknown>; onDownloaded:()=>void; model:{local:LocalState; own:Array<{config:{enabled:boolean}}>}; online:boolean; openBackup:()=>void; back:()=>void}) {
   const [scope, setScope] = useState<'cloud' | 'local'>('cloud');
   const [items, setItems] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
@@ -260,31 +251,16 @@ export default function Albums({api, model, online, openBackup, back}: {api:Api;
         </>}
     </>}
 
-    {settingsOpen && <AlbumOptions cloud={scope === 'cloud'} value={options[scope]} change={change} close={() => setSettingsOpen(false)}/>}
-    <MotionModal visible={cloudVideo !== null} transparent onRequestClose={() => setCloudVideo(null)}>
-      {cloudVideo && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
-        <View style={styles.sheetHead}><Text style={styles.sheetTitle}>{cloudVideo.name}</Text>
-          <Pressable accessibilityRole="button" onPress={() => setCloudVideo(null)} style={styles.closeButton}><Text style={styles.closeText}>关闭</Text></Pressable>
-        </View>
-        <View style={styles.previewImage}><CloudThumb api={api} item={cloudVideo} contain/></View>
-        <DlnaButton target={{name:cloudVideo.name, video:true, mountId:'personal', path:cloudVideo.relativePath ?? cloudVideo.name, api}}/>
-        <Text style={styles.caption}>视频封面</Text>
-      </Entrance></View>}
-    </MotionModal>
-
-    <MotionModal visible={localPreview?.video === true} transparent onRequestClose={()=>setLocalPreview(null)}>
-      {localPreview?.video && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
-        <View style={styles.sheetHandle}/>
-        <View style={styles.sheetHead}><Text accessibilityRole="header" numberOfLines={2} style={styles.sheetTitle}>{localPreview.name}</Text>
-          <Pressable accessibilityRole="button" onPress={()=>setLocalPreview(null)} style={styles.closeButton}><Text style={styles.closeText}>关闭</Text></Pressable>
-        </View>
-        <LocalPreviewImage uri={localPreview.uri} name={localPreview.name}/>
-        <DlnaButton target={{name:localPreview.name, video:true, uri:localPreview.uri}}/>
-      </Entrance></View>}
-    </MotionModal>
+    <AlbumOptions open={settingsOpen} cloud={scope === 'cloud'} value={options[scope]} change={change} close={() => setSettingsOpen(false)}/>
+    {cloudVideo && <VideoPreview name={cloudVideo.name} source={mediaSource('personal', cloudVideo.relativePath ?? cloudVideo.name)} offline={!online}
+      onClose={() => setCloudVideo(null)}
+      cast={online && <DlnaButton dark target={{name:cloudVideo.name, video:true, mountId:'personal', path:cloudVideo.relativePath ?? cloudVideo.name, api}}/>}
+      download={() => download('personal', cloudVideo.relativePath ?? cloudVideo.name, cloudVideo.name, cloudVideo.size)} onDownloaded={onDownloaded}/>}
+    {localPreview?.video && <VideoPreview name={localPreview.name} source={{uri:localPreview.uri}} onClose={() => setLocalPreview(null)}
+      cast={<DlnaButton dark target={{name:localPreview.name, video:true, uri:localPreview.uri}}/>}/>}
     {localPreview && !localPreview.video && <LocalPhotoPreview
       photo={{name:localPreview.name, uri:localPreview.uri, takenAt:localPreview.taken}} onClose={() => setLocalPreview(null)}/>}
-    {preview && <CloudPhotoPreview target={preview} api={api} onClose={() => setPreview(null)}/>}
+    {preview && <CloudPhotoPreview target={preview} api={api} mediaSource={mediaSource} onClose={() => setPreview(null)}/>}
   </View>;
 }
 
@@ -307,6 +283,7 @@ const styles = StyleSheet.create({
   gridCell: {width:'31.6%', aspectRatio:1, borderRadius:10, overflow:'hidden', backgroundColor:colors.inset},
   tile: {width:'100%', height:'100%', alignItems:'center', justifyContent:'center', backgroundColor:colors.inset},
   tileImage: {width:'100%', height:'100%'},
+  thumbFill: {width:'100%', height:'100%'},
   playBadge: {position:'absolute', right:6, top:6, width:20, height:20, borderRadius:10, backgroundColor:'rgba(20,24,30,0.55)', alignItems:'center', justifyContent:'center'},
   duration: {position:'absolute', right:6, bottom:6, flexDirection:'row', alignItems:'center', gap:3, paddingHorizontal:6, paddingVertical:2, borderRadius:8, backgroundColor:'rgba(20,24,30,0.55)'},
   durationText: {color:'#FFFFFF', fontSize:10.5, fontVariant:['tabular-nums']},
@@ -315,16 +292,6 @@ const styles = StyleSheet.create({
   emptyTitle: {color:colors.ink2, fontSize:13.5, textAlign:'center'},
   emptyAction: {minHeight:40, justifyContent:'center', paddingHorizontal:16, borderRadius:12, borderWidth:1, borderColor:colors.glassBorder, backgroundColor:colors.glassStrong},
   emptyActionText: {color:colors.accent, fontSize:13.5, fontWeight:'600'},
-  overlay: {flex:1, justifyContent:'flex-end', backgroundColor:'rgba(38,44,54,0.28)'},
-  sheet: {backgroundColor:colors.window, paddingHorizontal:18, paddingTop:8, paddingBottom:30, gap:12, borderTopLeftRadius:24, borderTopRightRadius:24, borderWidth:1, borderColor:colors.glassBorder},
-  sheetHandle: {width:38, height:4, borderRadius:2, backgroundColor:'rgba(60,66,78,0.18)', alignSelf:'center', marginVertical:4},
-  sheetHead: {flexDirection:'row', alignItems:'center', gap:8},
-  sheetTitle: {flex:1, fontSize:17, fontWeight:'600', color:colors.ink},
-  closeButton: {minHeight:36, justifyContent:'center', paddingHorizontal:10},
-  closeText: {color:colors.accent, fontSize:13.5, fontWeight:'500'},
-  previewLoading: {minHeight:156, justifyContent:'center', alignItems:'center'},
-  previewImage: {height:300, width:'100%', borderRadius:14},
-  caption: {color:colors.ink2, fontSize:13, lineHeight:19},
   optionsSummary: {marginLeft:'auto', color:colors.ink3, fontSize:12},
   timelineGroup: {gap:8},
   timelineTitle: {fontSize:20, fontWeight:'600', color:colors.ink, letterSpacing:-0.4},

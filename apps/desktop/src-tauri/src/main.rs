@@ -6,6 +6,7 @@ mod discovery;
 mod dlna;
 mod exif;
 mod index;
+mod media;
 mod members;
 mod pairing;
 mod protocol;
@@ -271,7 +272,7 @@ fn snapshot(host: State<'_, Host>) -> Snapshot {
     };
     Snapshot {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "家庭电脑".into()),
+        name: settings.map(|s| s.name.clone()).unwrap_or_else(store::default_name),
         configured: settings.is_some(),
         default_root: display_path(&host.default_root),
         root: settings.map(|s| display_path(&s.root)),
@@ -383,6 +384,34 @@ async fn toggle_service(app: AppHandle) -> Result<(), String> {
             runtime.refresh(&host.data.join("logs"));
         }
         Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_device_name(app: AppHandle, name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = app.state::<Host>();
+        let mut runtime = host.runtime.lock().unwrap();
+        let mut updated = runtime.settings.clone().ok_or("主机尚未完成初始配置。")?;
+        let name = store::validate_device_name(&name)?;
+        if updated.name == name {
+            return Ok(name);
+        }
+        updated.name = name.clone();
+        store::persist(&host.data, &updated).map_err(|e| format!("无法保存设备名称：{e}"))?;
+        // 广播名与配对名来自 pairing.name，更新后需重启服务，手机侧的 mDNS/UDP 发现才会刷新。
+        if let Some(pairing) = runtime.pairing.as_mut() {
+            pairing.name = name.clone();
+        }
+        runtime.settings = Some(updated);
+        if !runtime.paused {
+            runtime.stop();
+            runtime.refresh(&host.data.join("logs"));
+        }
+        write_log(&host.data.join("logs"), false, &format!("设备名称已更新为「{name}」"));
+        Ok(name)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -504,6 +533,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(media::DesktopMedia::default())
         .manage(updater::DesktopUpdater::default())
         .invoke_handler(tauri::generate_handler![
             updater::check_for_update,
@@ -513,6 +543,7 @@ fn main() {
             inspect_directory,
             finish_setup,
             toggle_service,
+            set_device_name,
             copy_address,
             pairing_state,
             pending_pairing_requests,
@@ -547,7 +578,10 @@ fn main() {
             dlna::discover_cast_devices,
             dlna::dlna_control,
             dlna::dlna_position,
-            cast_mint
+            cast_mint,
+            media::desktop_media_open,
+            media::desktop_media_close,
+            media::desktop_media_reveal
         ])
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;

@@ -2,8 +2,10 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useQuery } from '@tanstack/react-query'
+import { motion, useReducedMotion } from 'motion/react'
 import { ArrowLeft, ArrowRight, Check, CircleAlert, FolderOpen, HardDrive, LoaderCircle, Monitor, Smartphone } from 'lucide-react'
 import { Button, Checkbox, ErrorMessage, Input } from './ui'
+import { easeOut } from './motion'
 import { type Disk, type Snapshot, size } from './host'
 
 const steps = [
@@ -50,20 +52,25 @@ export function DirectoryField({ label, value, onChange, required, disabled, des
 
 export default function Setup({ host, complete }: { host: Snapshot; complete: (message: string) => void }) {
   const [step, setStep] = useState(0)
+  // 步骤切换方向：1 前进 / -1 后退，驱动内容区滑入方向，形成连续感。
+  const [stepDir, setStepDir] = useState(1)
+  const reduce = useReducedMotion()
   const [root, setRoot] = useState(host.defaultRoot)
+  const [deviceName, setDeviceName] = useState(host.name)
   const [shared, setShared] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [repeat, setRepeat] = useState('')
   const [autostart, setAutostart] = useState(host.autostart)
   const [error, setError] = useState<unknown>(null)
-  const [accountError, setAccountError] = useState<{ field: 'username' | 'repeat'; message: string } | null>(null)
+  const [accountError, setAccountError] = useState<{ field: 'username' | 'repeat' | 'deviceName'; message: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
   const [choosing, setChoosing] = useState(false)
   const [saved, setSaved] = useState(false)
   const [path, setPath] = useState(root.trim())
   const heading = useRef<HTMLHeadingElement>(null)
+    const deviceNameField = useRef<HTMLInputElement>(null)
   const usernameField = useRef<HTMLInputElement>(null)
   const repeatField = useRef<HTMLInputElement>(null)
   const changedStep = useRef(false)
@@ -75,10 +82,14 @@ export default function Setup({ host, complete }: { host: Snapshot; complete: (m
   useEffect(() => { const timer = setTimeout(() => setPath(trimmedRoot), 300); return () => clearTimeout(timer) }, [trimmedRoot])
   useEffect(() => { if (changedStep.current) heading.current?.focus() }, [step])
   useEffect(() => {
-    if (accountError) (accountError.field === 'username' ? usernameField : repeatField).current?.focus()
+    if (accountError) {
+      const field = accountError.field === 'username' ? usernameField : accountError.field === 'repeat' ? repeatField : deviceNameField
+      field.current?.focus()
+    }
   }, [accountError])
 
   function goTo(next: number) {
+    setStepDir(next > step ? 1 : -1)
     changedStep.current = true
     setError(null)
     setAccountError(null)
@@ -91,6 +102,10 @@ export default function Setup({ host, complete }: { host: Snapshot; complete: (m
     setError(null)
     setAccountError(null)
     if (step === 1) {
+      if (!deviceName.trim()) {
+        setAccountError({ field: 'deviceName', message: '请输入设备名称。' })
+        return
+      }
       if (!username.trim() || /\s/.test(username.trim())) {
         setAccountError({ field: 'username', message: '请输入用户名，且不要在用户名中使用空格。' })
         return
@@ -111,7 +126,7 @@ export default function Setup({ host, complete }: { host: Snapshot; complete: (m
         goTo(step + 1)
         return
       }
-      const result = await invoke<string | null>('finish_setup', { input: { root: trimmedRoot, shared: trimmedShared || null, username: username.trim(), password, autostart } })
+      const result = await invoke<string | null>('finish_setup', { input: { root: trimmedRoot, shared: trimmedShared || null, name: deviceName.trim(), username: username.trim(), password, autostart } })
       setPassword('')
       setRepeat('')
       setSaved(true)
@@ -140,14 +155,17 @@ export default function Setup({ host, complete }: { host: Snapshot; complete: (m
       <aside className="border-b border-border bg-muted/55 px-4 py-4 sm:border-r sm:border-b-0 sm:px-4 sm:py-6">
         <p className="mb-3 px-1 text-xs font-medium text-muted-foreground">设置进度 <span className="ml-1 tabular-nums">{step + 1} / {steps.length}</span></p>
         <ol className="grid grid-cols-4 gap-1 sm:grid-cols-1 sm:gap-1.5" aria-label="设置步骤">
-          {steps.map(({ label }, i) => <li key={label} aria-current={step === i ? 'step' : undefined} className={`flex min-w-0 flex-col items-center gap-1.5 rounded-xl px-1 py-2 text-center text-xs sm:flex-row sm:gap-3 sm:px-2.5 sm:text-left sm:text-sm ${step === i ? 'bg-white/80 font-semibold text-foreground ring-1 ring-inset ring-border' : 'text-muted-foreground'}`}>
-            <span className={`grid size-6 shrink-0 place-items-center rounded-full text-xs tabular-nums ${step === i ? 'bg-primary text-primary-foreground' : i < step ? 'bg-white/75 text-primary' : 'border border-border'}`} aria-hidden="true">{i < step ? <Check size={14} strokeWidth={1.8} /> : i + 1}</span>
+          {steps.map(({ label }, i) => <li key={label} aria-current={step === i ? 'step' : undefined} className={`flex min-w-0 flex-col items-center gap-1.5 rounded-xl px-1 py-2 text-center text-xs transition-colors motion-reduce:transition-none sm:flex-row sm:gap-3 sm:px-2.5 sm:text-left sm:text-sm ${step === i ? 'bg-white/80 font-semibold text-foreground ring-1 ring-inset ring-border' : 'text-muted-foreground'}`}>
+            <span className={`grid size-6 shrink-0 place-items-center rounded-full text-xs tabular-nums transition-colors motion-reduce:transition-none ${step === i ? 'bg-primary text-primary-foreground' : i < step ? 'bg-white/75 text-primary' : 'border border-border'}`} aria-hidden="true">{i < step ? <Check size={14} strokeWidth={1.8} /> : i + 1}</span>
             <span>{label}{i < step && <span className="sr-only">（已完成）</span>}</span>
           </li>)}
         </ol>
       </aside>
       <form className="flex min-w-0 flex-col" aria-labelledby="setup-step-title" onSubmit={e => void submit(e)}>
         <div className="grid flex-1 content-start gap-5 px-5 py-5 sm:min-h-[306px] sm:px-7 sm:py-6" aria-busy={busy}>
+          <motion.div key={step} className="grid content-start gap-5"
+            initial={reduce ? false : { opacity: 0, x: stepDir * 16 }} animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: reduce ? 0 : 0.18, ease: easeOut }}>
           <div>
             <h2 id="setup-step-title" ref={heading} tabIndex={-1} className="w-fit rounded-sm text-xl font-semibold tracking-tight focus:outline-none sm:text-[22px]">{current.title}</h2>
             <p className="mt-1.5 text-sm leading-6 text-muted-foreground">{current.description}</p>
@@ -160,6 +178,7 @@ export default function Setup({ host, complete }: { host: Snapshot; complete: (m
             </div>
           </>}
           {step === 1 && <div className="grid gap-4">
+            <label className="grid gap-1.5 text-sm font-medium">设备名称<Input ref={deviceNameField} value={deviceName} required maxLength={32} disabled={locked} spellCheck={false} aria-invalid={accountError?.field === 'deviceName' || undefined} aria-describedby="setup-device-name-hint" onChange={e => { setDeviceName(e.target.value); if (accountError?.field === 'deviceName') setAccountError(null) }} /><span id="setup-device-name-hint" className={`text-xs font-normal ${accountError?.field === 'deviceName' ? 'text-destructive' : 'text-muted-foreground'}`}>{accountError?.field === 'deviceName' ? <span role="alert">{accountError.message}</span> : '手机连接时会显示这个名字，默认为电脑主机名，最多 32 个字符。'}</span></label>
             <label className="grid gap-1.5 text-sm font-medium">用户名<Input ref={usernameField} value={username} required maxLength={32} disabled={locked} autoComplete="username" spellCheck={false} aria-invalid={accountError?.field === 'username' || undefined} aria-describedby="setup-username-hint" onChange={e => { setUsername(e.target.value); if (accountError?.field === 'username') setAccountError(null) }} /><span id="setup-username-hint" className={`text-xs font-normal ${accountError?.field === 'username' ? 'text-destructive' : 'text-muted-foreground'}`}>{accountError?.field === 'username' ? <span role="alert">{accountError.message}</span> : '最多 32 个字符，不含空格。'}</span></label>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="grid content-start gap-1.5 text-sm font-medium">密码<Input type="password" value={password} required minLength={8} disabled={locked} autoComplete="new-password" aria-describedby="setup-password-hint" onChange={e => { setPassword(e.target.value); if (accountError?.field === 'repeat') setAccountError(null) }} /><span id="setup-password-hint" className="text-xs font-normal text-muted-foreground">至少 8 个字符。</span></label>
@@ -173,13 +192,14 @@ export default function Setup({ host, complete }: { host: Snapshot; complete: (m
           {step === 3 && <>
             <dl className="divide-y divide-border rounded-xl border border-border bg-white/50 px-3.5">
               {[
-                { label: '数据目录', value: trimmedRoot },
-                { label: '管理员', value: username.trim() },
-                { label: '共享文件夹', value: trimmedShared || '暂不共享' },
-              ].map(({ label, value }, i) => <div key={label} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 py-2.5">
+                { label: '数据目录', value: trimmedRoot, step: 0 },
+                { label: '设备名称', value: deviceName.trim(), step: 1 },
+                { label: '管理员', value: username.trim(), step: 1 },
+                { label: '共享文件夹', value: trimmedShared || '暂不共享', step: 2 },
+              ].map(({ label, value, step }) => <div key={label} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 py-2.5">
                 <dt className="text-xs text-muted-foreground">{label}</dt>
                 <dd className="col-start-1 row-start-2 text-sm font-medium [overflow-wrap:anywhere]">{value}</dd>
-                <dd className="col-start-2 row-span-2 row-start-1"><Button variant="ghost" size="sm" className="text-primary" disabled={locked} aria-label={`修改${label}`} onClick={() => goTo(i)}>修改</Button></dd>
+                <dd className="col-start-2 row-span-2 row-start-1"><Button variant="ghost" size="sm" className="text-primary" disabled={locked} aria-label={`修改${label}`} onClick={() => goTo(step)}>修改</Button></dd>
               </div>)}
             </dl>
             <fieldset disabled={locked} className="grid min-w-0 gap-1.5">
@@ -189,6 +209,7 @@ export default function Setup({ host, complete }: { host: Snapshot; complete: (m
             <p className="flex items-start gap-2 border-t border-border pt-3 text-sm leading-5 text-muted-foreground"><Smartphone size={17} strokeWidth={1.7} className="mt-0.5 shrink-0" aria-hidden="true" />让手机和电脑连到同一 Wi-Fi，再到概览查看配对信息。</p>
           </>}
           {error != null && <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-destructive/15 bg-[#f5e9e7] px-3.5 py-3 text-sm leading-5 text-destructive"><CircleAlert size={17} className="mt-0.5 shrink-0" aria-hidden="true" /><span className="min-w-0 [overflow-wrap:anywhere]">{error instanceof Error ? error.message : String(error)}</span></div>}
+          </motion.div>
         </div>
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-white/35 px-5 py-3.5 sm:px-7">
           {step > 0 && <Button variant="ghost" className="text-muted-foreground" disabled={locked || choosing} onClick={() => goTo(step - 1)}><ArrowLeft aria-hidden="true" />上一步</Button>}

@@ -3,7 +3,7 @@ import {NativeModules, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {AnimatedIcon} from './animated-icon';
 import {Pressable} from './Controls';
-import {MotionModal} from './Motion';
+import {MotionModal, Entrance} from './Motion';
 import {BusyIcon} from './IconMotion';
 import {colors} from '../Theme';
 
@@ -28,11 +28,11 @@ export function DlnaButton({target, dark}: {target:Target; dark?:boolean}) {
       <AnimatedIcon name="cast" color={dark ? '#FFFFFF' : colors.ink} size={20}/>
       <Text style={[styles.buttonText, dark && styles.light]}>投屏</Text>
     </Pressable>
-    {open && <DlnaPanel target={target} close={() => setOpen(false)}/>}
+    <DlnaPanel target={target} open={open} close={() => setOpen(false)}/>
   </>;
 }
 
-function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
+function DlnaPanel({target, open, close}: {target:Target; open:boolean; close:()=>void}) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [active, setActive] = useState<Device | null>(null);
   const [paused, setPaused] = useState(false);
@@ -66,7 +66,6 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
   };
   useEffect(() => {
     alive.current = true;
-    void discover();
     return () => {
       alive.current = false;
       if (!inFlight.current) void cleanup().catch(() => undefined);
@@ -74,6 +73,21 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
   // The sheet is mounted for one preview target.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // 每次展开时搜索电视；关闭时停止投屏并释放媒体链接（与原卸载时的清理行为一致）。
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open) {
+      wasOpen.current = true;
+      void discover();
+      return;
+    }
+    if (wasOpen.current) {
+      wasOpen.current = false;
+      void cleanup().catch(() => undefined);
+    }
+  // discover/cleanup 随目标挂载创建且引用稳定，仅在 open 变化时执行。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   async function run(label:string, action:()=>Promise<void>) {
     if (inFlight.current) return;
@@ -126,9 +140,9 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
     if (alive.current) setPaused(!paused);
   });
 
-  return <MotionModal transparent onRequestClose={close}>
+  return <MotionModal transparent visible={open} onRequestClose={close}>
     <SafeAreaView style={styles.overlay}>
-      <View style={styles.sheet} accessibilityViewIsModal>
+      <Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.row}>
           <Text accessibilityRole="header" style={styles.heading}>投屏到电视</Text>
           <Action label="关闭" onPress={close}/>
@@ -148,7 +162,7 @@ function DlnaPanel({target, close}: {target:Target; close:()=>void}) {
           </ScrollView>
           <Action label="重新搜索" disabled={Boolean(busy)} onPress={discover}/>
         </>}
-      </View>
+      </Entrance>
     </SafeAreaView>
   </MotionModal>;
 }

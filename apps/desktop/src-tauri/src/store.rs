@@ -16,6 +16,8 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub root: PathBuf,
+    #[serde(default = "default_name")]
+    pub name: String,
     pub username: String,
     pub shared: Option<PathBuf>,
     pub autostart: bool,
@@ -26,10 +28,26 @@ pub struct Settings {
 #[serde(rename_all = "camelCase")]
 pub struct SetupInput {
     pub root: PathBuf,
+    pub name: String,
     pub username: String,
     pub password: String,
     pub shared: Option<PathBuf>,
     pub autostart: bool,
+}
+
+pub fn default_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "家庭电脑".into())
+}
+
+pub fn validate_device_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.chars().count() > 32
+        || name.chars().any(char::is_control)
+    {
+        return Err("设备名称须为 1 到 32 个字符。".into());
+    }
+    Ok(name.to_owned())
 }
 
 pub fn load(app_data: &Path) -> Result<Option<Settings>, String> {
@@ -43,6 +61,7 @@ pub fn load(app_data: &Path) -> Result<Option<Settings>, String> {
 }
 
 pub fn save(app_data: &Path, root: &Path, input: SetupInput) -> Result<Settings, String> {
+    let name = validate_device_name(&input.name)?;
     let username = input.username.trim();
     if username.is_empty()
         || username.chars().count() > 32
@@ -62,6 +81,7 @@ pub fn save(app_data: &Path, root: &Path, input: SetupInput) -> Result<Settings,
     }
     let settings = Settings {
         root: root.to_owned(),
+        name,
         username: username.into(),
         shared,
         autostart: input.autostart,
@@ -121,6 +141,15 @@ pub fn save(app_data: &Path, root: &Path, input: SetupInput) -> Result<Settings,
         let _ = fs::remove_dir(dir);
     }
     result
+}
+
+pub fn persist(app_data: &Path, settings: &Settings) -> Result<(), String> {
+    fs::create_dir_all(app_data).map_err(|e| e.to_string())?;
+    let temp = app_data.join("host.json.tmp");
+    fs::write(&temp, serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    fs::rename(&temp, app_data.join("host.json")).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn canonical_dir(path: &Path) -> Result<PathBuf, String> {

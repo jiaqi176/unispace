@@ -5,20 +5,25 @@ import {AnimatedIcon} from './animated-icon';
 import {Pressable} from './Controls';
 import {DlnaButton, type CastApi} from './Dlna';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
+import {scheduleOnRN} from 'react-native-worklets';
 import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 import {Entrance, MotionModal, easeOut, useReducedMotion} from './Motion';
+import type {MediaSource} from './VideoPreview';
 
-type Photo = {name:string; takenAt?:number | null; uri:string; location?:string};
+type Photo = {name:string; takenAt?:number | null; uri:string; headers?:Record<string,string>; location?:string};
+type PhotoNavigation = {previous?:()=>void; next?:()=>void; position:string};
 type PhotoState = {status:'loading'} | {status:'error'; message:string} | {status:'ready'; photo:Photo};
 type DownloadAction = () => Promise<unknown>;
 
 export type CloudPhotoTarget = {name:string; mountId:string; path:string};
-export function CloudPhotoPreview({target, api, onClose, download, onDownloaded}: {
+export function CloudPhotoPreview({target, api, onClose, download, onDownloaded, navigation, mediaSource}: {
   target:CloudPhotoTarget;
   api:CastApi;
   onClose:() => void;
   download?:DownloadAction;
   onDownloaded?:() => void;
+  navigation?:PhotoNavigation;
+  mediaSource?:MediaSource;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<PhotoState>({status:'loading'});
@@ -27,7 +32,19 @@ export function CloudPhotoPreview({target, api, onClose, download, onDownloaded}
 
   useEffect(() => {
     let current = true;
-    const url = '/fs/preview?mountId=' + encodeURIComponent(mountId) + '&path=' + encodeURIComponent(path);
+    const query = '?mountId=' + encodeURIComponent(mountId) + '&path=' + encodeURIComponent(path);
+    const source = mediaSource?.(mountId, path);
+    if (source) {
+      setState({status:'ready', photo:{name, ...source}});
+      void api<{takenAt?:number|null; latitude?:number|null; longitude?:number|null}>('/fs/meta' + query).then(exif => {
+        if (!current) return;
+        const location = exif.latitude != null && exif.longitude != null
+          ? exif.latitude.toFixed(5) + ', ' + exif.longitude.toFixed(5) : undefined;
+        setState({status:'ready', photo:{name, ...source, takenAt:exif.takenAt, location}});
+      }).catch(() => undefined);
+      return () => { current = false; };
+    }
+    const url = '/fs/preview' + query;
     api<{kind:string; content?:string; exif?:{takenAt?:number | null; latitude?:number | null; longitude?:number | null}}>(url).then(result => {
       if (!current) return;
       if (result.kind === 'image' && result.content) {
@@ -44,14 +61,14 @@ export function CloudPhotoPreview({target, api, onClose, download, onDownloaded}
       if (current) setState({status:'error', message:error instanceof Error ? error.message : '无法加载图片，请重试。'});
     });
     return () => { current = false; };
-  }, [api, attempt, mountId, name, path]);
+  }, [api, attempt, mediaSource, mountId, name, path]);
 
   const retry = () => {
     setDecodeError(false);
     setState({status:'loading'});
     setAttempt(value => value + 1);
   };
-  return <PhotoPreview name={name} state={decodeError ? {status:'error', message:'无法显示这张图片。'} : state}
+  return <PhotoPreview key={attempt} name={name} navigation={navigation} state={decodeError ? {status:'error', message:'无法显示这张图片。'} : state}
     cast={<DlnaButton dark target={{...target, api}}/>}
     onClose={onClose} onRetry={retry} onImageError={() => setDecodeError(true)} download={download} onDownloaded={onDownloaded}/>;
 }
@@ -64,9 +81,9 @@ export function LocalPhotoPreview({photo, onClose}: {photo:Photo; onClose:() => 
     onRetry={() => setFailed(false)} onImageError={() => setFailed(true)}/>;
 }
 
-function PhotoPreview({name, state, onClose, onRetry, onImageError, download, onDownloaded, cast}: {
+function PhotoPreview({name, state, onClose, onRetry, onImageError, download, onDownloaded, cast, navigation}: {
   name:string; state:PhotoState; onClose:() => void; onRetry:() => void; onImageError:() => void;
-  download?:DownloadAction; onDownloaded?:() => void; cast?:React.ReactNode;
+  download?:DownloadAction; onDownloaded?:() => void; cast?:React.ReactNode; navigation?:PhotoNavigation;
 }) {
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
@@ -117,7 +134,7 @@ function PhotoPreview({name, state, onClose, onRetry, onImageError, download, on
           <View style={styles.headerSpacer}/>
         </View>
         <View style={styles.stage}>
-          {photo && <ZoomablePhoto key={photo.uri} uri={photo.uri} name={name}
+          {photo && <ZoomablePhoto key={photo.uri} uri={photo.uri} headers={photo.headers} name={name} navigation={navigation}
             onLoad={() => setDecoded(true)} onError={() => {setDecoded(false); onImageError();}}/>}
           {(state.status === 'loading' || (photo && !decoded)) && <View style={[styles.feedback, styles.loading]} pointerEvents="none" accessibilityLiveRegion="polite">
             <ActivityIndicator color="#FFFFFF"/>
@@ -131,6 +148,11 @@ function PhotoPreview({name, state, onClose, onRetry, onImageError, download, on
           </Entrance>}
         </View>
         <View style={styles.footer}>
+          {navigation && <View style={styles.nav}>
+            <Pressable accessibilityRole="button" accessibilityState={{disabled:!navigation.previous}} disabled={!navigation.previous} onPress={navigation.previous} style={[styles.retry, !navigation.previous && styles.dim]}><Text style={styles.actionText}>上一张</Text></Pressable>
+            <Text style={styles.caption} accessibilityLiveRegion="polite">{navigation.position}</Text>
+            <Pressable accessibilityRole="button" accessibilityState={{disabled:!navigation.next}} disabled={!navigation.next} onPress={navigation.next} style={[styles.retry, !navigation.next && styles.dim]}><Text style={styles.actionText}>下一张</Text></Pressable>
+          </View>}
           {cast}
           {download && photo?.location && <Text style={styles.caption}>位置 {photo.location}</Text>}
           {downloadError !== '' && <Text accessibilityLiveRegion="polite" style={styles.error}>{downloadError}</Text>}
@@ -145,10 +167,13 @@ function PhotoPreview({name, state, onClose, onRetry, onImageError, download, on
   </MotionModal>;
 }
 
-function ZoomablePhoto({uri, name, onLoad, onError}: {uri: string; name: string; onLoad: () => void; onError: () => void}) {
+function ZoomablePhoto({uri, headers, name, navigation, onLoad, onError}: {uri: string; headers?:Record<string,string>; name: string; navigation?:PhotoNavigation; onLoad: () => void; onError: () => void}) {
   const reduce = useReducedMotion();
   const scale = useSharedValue(1);
   const start = useSharedValue(1);
+  const canSwipe = useSharedValue(false);
+  const next = navigation?.next;
+  const previous = navigation?.previous;
   const x = useSharedValue(0);
   const y = useSharedValue(0);
   const width = useSharedValue(0);
@@ -165,7 +190,7 @@ function ZoomablePhoto({uri, name, onLoad, onError}: {uri: string; name: string;
   const move = (nextX: number, nextY: number, factor: number) => {
     'worklet';
     const w = width.get(), h = height.get(), iw = imageWidth.get(), ih = imageHeight.get();
-    const fit = iw > 0 && ih > 0 ? Math.min(w / iw, h / ih) : 0;
+    const fit = iw > 0 && ih > 0 ? Math.min(1, w / iw, h / ih) : 0;
     x.set(clamp(nextX, w, iw, fit, factor));
     y.set(clamp(nextY, h, ih, fit, factor));
   };
@@ -183,7 +208,14 @@ function ZoomablePhoto({uri, name, onLoad, onError}: {uri: string; name: string;
     Gesture.Pan().maxPointers(1).onChange(event => {
       if (event.numberOfPointers === 1 && scale.get() > 1) {
         move(x.get() + event.changeX, y.get() + event.changeY, scale.get());
+      } else if (Math.abs(event.translationY) > 32) {
+        canSwipe.set(false);
       }
+    }).onStart(() => { canSwipe.set(scale.get() === 1); }).onEnd((event, success) => {
+      if (!success || !canSwipe.get() || scale.get() !== 1 || Math.abs(event.translationX) < 60) return;
+      if (Math.abs(event.translationX) < Math.abs(event.translationY) * 1.5) return;
+      const switchPhoto = event.translationX < 0 ? next : previous;
+      if (switchPhoto) scheduleOnRN(switchPhoto);
     }),
     Gesture.Tap().numberOfTaps(2).onEnd((_event, success) => {
       if (!success) return;
@@ -208,7 +240,7 @@ function ZoomablePhoto({uri, name, onLoad, onError}: {uri: string; name: string;
         x.set(0);
         y.set(0);
       }} accessible accessibilityRole="image" accessibilityLabel={name}>
-      <Animated.Image resizeMode="contain" style={[styles.image, motionStyle]} source={{uri}} accessible={false}
+      <Animated.Image resizeMode="center" style={[styles.image, motionStyle]} source={{uri, headers}} accessible={false}
         onLoad={event => {
           imageWidth.set(event.nativeEvent.source.width);
           imageHeight.set(event.nativeEvent.source.height);
@@ -234,6 +266,7 @@ const styles = StyleSheet.create({
   caption:{color:'#DDDFE3', fontSize:14, textAlign:'center'},
   retry:{minHeight:44, paddingHorizontal:18, justifyContent:'center', borderRadius:22, backgroundColor:'#232428'},
   footer:{minHeight:72, paddingHorizontal:16, paddingVertical:8, alignItems:'center', justifyContent:'center'},
+  nav:{flexDirection:'row', alignItems:'center', justifyContent:'center', gap:12},
   action:{minHeight:52, minWidth:96, paddingHorizontal:12, alignItems:'center', justifyContent:'center', gap:4},
   actionText:{color:'#FFFFFF', fontSize:13},
   error:{color:'#FFB5AF', fontSize:13, textAlign:'center'},

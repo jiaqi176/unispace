@@ -1,11 +1,12 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, BackHandler, FlatList, Image, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Pressable} from './ui/Controls';
 import {Entrance, Fade, MotionModal} from './ui/Motion';
 import {useDialog} from './ui/Dialog';
 import {CloudPhotoPreview} from './ui/PhotoPreview';
 import {DlnaButton} from './ui/Dlna';
-import {Chevron, Notice, NoticeText, Tile, cardShadow, colors, kindIcon} from './Theme';
+import {VideoPreview, type MediaSource} from './ui/VideoPreview';
+import {Chevron, Notice, NoticeText, Tile, cardShadow, colors, kindIcon, radii, typeScale} from './Theme';
 import {AnimatedIcon} from './ui/animated-icon';
 import {categoryLabel} from './Home';
 import type {CategoryKind} from './Home';
@@ -22,7 +23,7 @@ const join = (parent:string, name:string) => parent ? `${parent}/${name}` : name
 const keyOf = (item:Entry) => item.relativePath ?? item.id;
 type Preview = {kind:string; content?:string; poster?:string|null; exif?:{takenAt?:number|null;latitude?:number|null;longitude?:number|null}};
 type PreviewTarget = {item:Entry; mountId:string; path:string};
-type PreviewSheet = PreviewTarget & ({status:'photo'} | {status:'loading'} | {status:'ready'; result:Preview} | {status:'error'; message:string});
+type PreviewSheet = PreviewTarget & ({status:'photo' | 'video'} | {status:'loading'} | {status:'ready'; result:Preview} | {status:'error'; message:string});
 
 function EntryArt({api, mountId, item, path, grid}:{api:Api; mountId:string; item:Entry; path:string; grid:boolean}) {
   const [uri, setUri] = useState('');
@@ -34,7 +35,9 @@ function EntryArt({api, mountId, item, path, grid}:{api:Api; mountId:string; ite
       .catch(() => undefined);
     return () => { active = false; };
   }, [api, grid, item.hasThumb, mountId, path]);
-  return uri ? <Image accessibilityLabel={item.name} resizeMode="cover" style={[styles.thumb, grid && styles.gridThumb]} source={{uri}}/> : <Tile icon={kindIcon(item.kind)}/>;
+  return uri ? <Fade style={[styles.thumb, grid && styles.gridThumb]} duration={200}>
+    <Image accessibilityLabel={item.name} resizeMode="cover" style={[styles.thumb, grid && styles.gridThumb]} source={{uri}}/>
+  </Fade> : <Tile icon={kindIcon(item.kind)}/>;
 }
 
 const sizeLabel = (bytes:number) => bytes < 1024 ? `${bytes} B` : bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
@@ -54,8 +57,11 @@ function Button({label, icon, accessibilityLabel, onPress, disabled=false, prima
   </Pressable>;
 }
 
-export default function Files({api,upload,download,showTransfers,hostName,intent,active=true}:{
+export default function Files({api,mediaSource,upload,download,showTransfers,hostName,intent,active=true,online=true,previewEnabled=active}:{
   active?:boolean;
+  online?:boolean;
+  previewEnabled?:boolean;
+  mediaSource?:MediaSource;
   api:Api;
   hostName:string;
   intent?:FilesIntent;
@@ -82,7 +88,17 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
   const [loading,setLoading] = useState(false);
   const [listError,setListError] = useState('');
   const [refreshing,setRefreshing] = useState(false);
-  const [message,setMessage] = useState('');
+  // 页面级提示：成功类反馈（如「已移到回收站」）停留数秒后自动消失；错误类一直保留。
+  const [message,setMessageState] = useState('');
+  const messageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const setMessage = (text: string, transient = false) => {
+    if (messageTimer.current) { clearTimeout(messageTimer.current); messageTimer.current = null; }
+    setMessageState(text);
+    if (transient && text !== '') {
+      messageTimer.current = setTimeout(() => { setMessageState(''); messageTimer.current = null; }, 4000);
+    }
+  };
+  useEffect(() => () => { if (messageTimer.current) clearTimeout(messageTimer.current); }, []);
   const [edit,setEdit] = useState<{name:string; originalPath?:string}|null>(null);
   const [details,setDetails] = useState<{item:Entry; mountId:string; path:string}|null>(null);
   const [picker,setPicker] = useState<'spaces'|'upload'|null>(null);
@@ -146,10 +162,10 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
   },[active]);
 
   useEffect(()=>{
-    if (active) return;
+    if (previewEnabled) return;
     previewSeq.current += 1;
     setPreview(null);
-  },[active]);
+  },[previewEnabled]);
 
   useEffect(()=>{
     if (!active || !activeMountId || trash !== null) { setLoading(false); return; }
@@ -178,6 +194,10 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     },needle ? 300 : 0);
     return ()=>{current=false; clearTimeout(timer);};
   },[api,active,activeMountId,category,path,page,revision,search,sort,trash]);
+  const navigate = useCallback((next:string) => {
+    setPath(next); setSearch(''); setTruncated(false); setItems([]); setTotal(0); setPage(1); setEdit(null); setMessage(''); setSelected([]); setSelecting(false);
+    setDetails(null);
+  }, []);
   useEffect(()=>{
     if (!active) return;
     if (!activeMountId || loadedRevision!==mountRevision || mountError) return;
@@ -195,17 +215,12 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     };
     const subscription=BackHandler.addEventListener('hardwareBackPress',back);
     return ()=>subscription.remove();
-  },[active,activeMountId,category,details,edit,loadedRevision,mountError,mountRevision,path,picker,preview,search,selecting,trash]);
+  },[active,activeMountId,category,details,edit,loadedRevision,mountError,mountRevision,navigate,path,picker,preview,search,selecting,trash]);
   useEffect(()=>{
     if (!undo.length || busy) return;
     const timer = setTimeout(()=>setUndo([]),5000);
     return ()=>clearTimeout(timer);
   },[undo,busy]);
-
-  function navigate(next:string) {
-    setPath(next); setSearch(''); setTruncated(false); setItems([]); setTotal(0); setPage(1); setEdit(null); setMessage(''); setSelected([]); setSelecting(false);
-    setDetails(null);
-  }
 
   function reload() { setPage(1); refresh(number=>number+1); }
   function refreshSpaces() { setMountError(''); refreshMounts(number=>number+1); }
@@ -215,6 +230,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     const target = {item:entry, mountId:targetMountId, path:entryPath};
     setMessage('');
     if (entry.kind === 'image') { setPreview({...target,status:'photo'}); return; }
+    if (entry.kind === 'video' && mediaSource) { setPreview({...target,status:'video'}); return; }
     setPreview({...target,status:'loading'});
     api<Preview>(`/fs/preview?mountId=${encodeURIComponent(targetMountId)}&path=${encodeURIComponent(entryPath)}`).then(result=>{
       if (previewSeq.current !== seq) return;
@@ -224,6 +240,16 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
       setPreview({...target,status:'error',message:error instanceof Error ? error.message : '无法加载预览，请重试。'});
     });
   }
+
+  const photoNavigation = (() => {
+    if (preview?.status !== 'photo' || preview.mountId !== activeMountId) return undefined;
+    const photos = items.filter(item => item.kind === 'image');
+    const entryPath = (item:Entry) => item.relativePath ?? join(path,item.name);
+    const index = photos.findIndex(item => entryPath(item) === preview.path);
+    if (index < 0 || photos.length < 2) return undefined;
+    const move = (item:Entry | undefined) => item && (() => openPreview(item, preview.mountId, entryPath(item)));
+    return {position:`${index + 1} / ${photos.length}`, previous:move(photos[index - 1]), next:move(photos[index + 1])};
+  })();
 
   function cancelPreview() {
     previewSeq.current += 1;
@@ -242,25 +268,32 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
     const item = await api<{name:string}>('/trash/restore',{id});
     setUndo(previous=>previous.filter(value=>value!==id));
     setTrash(previous=>previous?.filter(entry=>entry.id!==id) ?? null);
-    reload(); setMessage(`已恢复「${item.name}」`);
+    reload(); setMessage(`已恢复「${item.name}」`, true);
   });
   const removeSelected = () => {
     if (!mount || !selected.length) return;
-    act(async()=>{const result=await api<{ids:string[]}>('/fs/delete',{mountId:mount.id,paths:items.filter(item=>selected.includes(keyOf(item))).map(item=>item.relativePath??join(path,item.name))});setUndo(result.ids);setSelected([]);reload();setMessage('已移到回收站');});
+    act(async()=>{const result=await api<{ids:string[]}>('/fs/delete',{mountId:mount.id,paths:items.filter(item=>selected.includes(keyOf(item))).map(item=>item.relativePath??join(path,item.name))});setUndo(result.ids);setSelected([]);reload();setMessage('已移到回收站', true);});
   };
 
-  const undoRemoval = () => act(async()=>{
+  // 撤销不走 act()：act 进入时先清空 message，会把紧随其后的「已恢复」提示冲掉；
+  // 这里独立处理忙碌状态与错误提示，成功后直接给出恢复结果。
+  const undoRemoval = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       for (const id of [...undo].reverse()) {
         await api('/trash/restore',{id});
         setUndo(previous=>previous.filter(value=>value!==id));
         setTrash(previous=>previous?.filter(entry=>entry.id!==id) ?? null);
       }
-      setMessage('已恢复所选项目');
+      setMessage('已恢复所选项目', true);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '恢复失败，请重试。');
     } finally {
+      setBusy(false);
       reload();
     }
-  });
+  };
 
   const save = () => act(async ()=>{
     if (!mount || !edit || !edit.name.trim()) return;
@@ -297,7 +330,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
         <Button label="返回文件" onPress={()=>setTrash(null)}/>
         <Button label="清空回收站" quiet disabled={busy || !trash.length} onPress={()=>showDialog('清空回收站？','清空后其中的文件无法恢复。',[
           {text:'取消',style:'cancel'},
-          {text:'清空',style:'destructive',onPress:()=>act(async()=>{await api('/trash/empty',{});setTrash([]);reload();setMessage('已清空回收站');})},
+          {text:'清空',style:'destructive',onPress:()=>act(async()=>{await api('/trash/empty',{});setTrash([]);reload();setMessage('已清空回收站', true);})},
         ])}/>
       </View>
     </View> : <>
@@ -419,7 +452,7 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
           <Button label="移到回收站" danger disabled={busy} onPress={()=>act(async ()=>{
             setDetails(null);
             const result = await api<{ids:string[]}>('/fs/delete',{mountId:details.mountId,paths:[details.path]});
-            setUndo(result.ids); reload(); setMessage('已移到回收站');
+            setUndo(result.ids); reload(); setMessage('已移到回收站', true);
           })}/>
         </View>}
       </Entrance></View>}
@@ -442,10 +475,15 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
       </Entrance></View>
     </MotionModal>
     {active && preview?.status === 'photo' && <CloudPhotoPreview
+      key={`${preview.mountId}:${preview.path}`} mediaSource={mediaSource} navigation={photoNavigation}
       target={{name:preview.item.name, mountId:preview.mountId, path:preview.path}} api={api} onClose={cancelPreview}
       download={()=>download(preview.mountId,preview.path,preview.item.name,preview.item.size)} onDownloaded={showTransfers}/>}
-    <MotionModal visible={active && preview!==null && preview.status!=='photo'} transparent onRequestClose={cancelPreview}>
-      {preview && preview.status!=='photo' && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
+    {previewEnabled && mediaSource && preview?.status === 'video' && <VideoPreview
+      key={`${preview.mountId}:${preview.path}`} name={preview.item.name} source={mediaSource(preview.mountId, preview.path)} offline={!online}
+      onClose={cancelPreview} cast={online && <DlnaButton dark target={{name:preview.item.name, video:true, mountId:preview.mountId, path:preview.path, api}}/>}
+      download={()=>download(preview.mountId,preview.path,preview.item.name,preview.item.size)} onDownloaded={showTransfers}/>}
+    <MotionModal visible={active && preview!==null && preview.status!=='photo' && preview.status!=='video'} transparent onRequestClose={cancelPreview}>
+      {preview && preview.status!=='photo' && preview.status!=='video' && <View style={styles.overlay}><Entrance variant="sheet" style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.sheetHandle}/>
         <View style={styles.titleRow}><Text accessibilityRole="header" numberOfLines={2} style={styles.sheetTitle}>{preview.item.name}</Text><Button label="关闭" quiet onPress={cancelPreview}/></View>
         {preview.status==='loading' && <View style={styles.previewLoading}>
@@ -479,16 +517,16 @@ export default function Files({api,upload,download,showTransfers,hostName,intent
 
 const styles=StyleSheet.create({
   list:{flex:1},
-  content:{paddingHorizontal:16,paddingTop:18,paddingBottom:26,gap:8},
-  group:{gap:10,marginBottom:4},
-  phoneHead:{flexDirection:'row',alignItems:'flex-start',justifyContent:'space-between',gap:10,paddingTop:4,marginBottom:2},
+  content:{paddingHorizontal:18,paddingTop:24,paddingBottom:26,gap:4},
+  group:{gap:12,marginBottom:12},
+  phoneHead:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:10,paddingTop:4,marginBottom:4},
   titleRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
-  heading:{fontSize:28,color:colors.ink,fontWeight:'600',letterSpacing:-.6},
+  heading:{...typeScale.title,fontSize:34,lineHeight:38,letterSpacing:-1},
   caption:{color:colors.ink2,fontSize:13,lineHeight:19},
-  panel:{padding:14,gap:10,borderRadius:20,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
-  fileToolbar:{padding:12,gap:10,borderRadius:18,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
-  toolbarRow:{flexDirection:'row',alignItems:'center',gap:8},
-  controlsRow:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:4,paddingHorizontal:2},
+  panel:{padding:14,gap:10,borderRadius:radii.panel,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
+  fileToolbar:{padding:12,gap:10,borderRadius:radii.panel,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
+  toolbarRow:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:8},
+  controlsRow:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:4,paddingHorizontal:4,paddingVertical:2,borderRadius:radii.control,backgroundColor:colors.inset},
   crumbs:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',paddingHorizontal:2,gap:2},
   crumb:{flexDirection:'row',alignItems:'center',gap:2,minHeight:34},
   crumbText:{color:colors.accent,fontSize:13,fontWeight:'500'},
@@ -501,16 +539,16 @@ const styles=StyleSheet.create({
   undoText:{color:colors.ink,fontSize:13.5,fontWeight:'500'},
   selectionBar:{gap:8,padding:12,borderRadius:18,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
   selectionText:{color:colors.ink,fontSize:13.5,fontWeight:'500'},
-  row:{flexDirection:'row',alignItems:'center',gap:8,minHeight:60,paddingHorizontal:12,paddingVertical:8,borderRadius:16,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:colors.card,...cardShadow},
-  gridRow:{flex:1,maxWidth:'50%',minHeight:140,flexDirection:'column',alignItems:'stretch',justifyContent:'space-between',padding:14},
+  row:{flexDirection:'row',alignItems:'center',gap:8,minHeight:60,paddingHorizontal:12,paddingVertical:8,borderRadius:8,backgroundColor:colors.card},
+  gridRow:{flex:1,maxWidth:'50%',minHeight:140,flexDirection:'column',alignItems:'stretch',justifyContent:'space-between',padding:14,borderRadius:radii.panel,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.glassBorder,...cardShadow},
   gridMenu:{position:'absolute',top:6,right:6},
-  selectedRow:{borderColor:colors.accent,borderWidth:1.4,backgroundColor:'rgba(225,230,236,0.9)'},
+  selectedRow:{borderColor:colors.accent,borderWidth:1,backgroundColor:colors.inset},
   entry:{flexDirection:'row',alignItems:'center',gap:10,flex:1,minWidth:0,minHeight:46},
   gridEntry:{flexDirection:'column',alignItems:'flex-start',gap:10},
   entryCopy:{flex:1,minWidth:0,gap:3},
   label:{color:colors.ink,fontSize:15,fontWeight:'500'},
   button:{minHeight:42,flexDirection:'row',justifyContent:'center',alignItems:'center',gap:6,borderRadius:12,paddingHorizontal:12,borderWidth:1,borderColor:colors.glassBorder,backgroundColor:'rgba(255,255,255,0.56)'},
-  primaryButton:{backgroundColor:colors.accent,borderColor:colors.accent,shadowColor:'#48586C',shadowOpacity:.16,shadowRadius:10,shadowOffset:{width:0,height:3},elevation:2},
+  primaryButton:{backgroundColor:colors.cta,borderColor:colors.cta,shadowColor:colors.ink,shadowOpacity:.14,shadowRadius:8,shadowOffset:{width:0,height:3},elevation:2},
   quietButton:{backgroundColor:'transparent',borderColor:'transparent'},
   dangerButton:{backgroundColor:colors.dangerBg},
   muted:{opacity:.5},

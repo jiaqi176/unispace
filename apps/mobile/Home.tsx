@@ -5,7 +5,7 @@ import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-nati
 import {Pressable} from './ui/Controls';
 import {Fade, easeOut, SelectionIndicator, useReducedMotion} from './ui/Motion';
 import type {useBackup} from './Backup';
-import {CategoryIcon, Chevron, Tag, TabIcon, Tile, cardShadow, colors, kindIcon} from './Theme';
+import {CategoryIcon, Chevron, Tag, TabIcon, Tile, Mark, cardShadow, colors, kindIcon, radii, typeScale} from './Theme';
 
 export type CategoryKind = 'image' | 'video' | 'doc' | 'audio' | 'archive' | 'other';
 export type RecentFile = {
@@ -51,23 +51,15 @@ function metaFor(item: RecentFile, mode: 'viewed' | 'saved') {
   return parts.join(' · ');
 }
 
-function EmptyArt() {
-  return <View style={styles.emptyArt}>
-    <View style={[styles.emptyPage, styles.emptyPageBack]}/>
-    <View style={styles.emptyPage}>
-      <View style={styles.emptyLine}/>
-      <View style={[styles.emptyLine, styles.emptyLineShort]}/>
-    </View>
-  </View>;
-}
-
-export default function Home({api, connectionId, hostName, online, backup, reconnect, openFiles, openCategory, openFile, openBackup, updateBanner}: {
+export default function Home({api, connectionId, hostName, hostAddress, online, backup, reconnect, reconnecting = false, openFiles, openCategory, openFile, openBackup, updateBanner}: {
   connectionId: string;
   api: <T,>(path: string, body?: object) => Promise<T>;
   hostName: string;
+  hostAddress?: string;
   online: boolean;
   backup: ReturnType<typeof useBackup>;
   reconnect: () => void;
+  reconnecting?: boolean;
   openFiles: () => void;
   openCategory: (kind: CategoryKind) => void;
   openFile: (file: HomeFileTarget) => void;
@@ -113,14 +105,14 @@ export default function Home({api, connectionId, hostName, online, backup, recon
   const total = totals.done + totals.pending + totals.failed;
   const percent = total ? Math.round(totals.done / total * 100) : 0;
   let tagLabel = '未设置';
-  let tagTone: 'default' | 'neutral' | 'warn' = 'neutral';
+  let tagTone: 'info' | 'neutral' | 'success' | 'warn' = 'neutral';
   let tagDot = false;
   let summary = '';
   if (!online) {
-    tagLabel = '离线'; tagTone = 'warn'; tagDot = true;
+    tagLabel = '离线'; tagTone = 'neutral'; tagDot = true;
     summary = '电脑离线，重新连接后可继续备份';
   } else if (backup.active) {
-    tagLabel = backup.local.status === 'scanning' ? '检查中' : '备份中'; tagTone = 'default'; tagDot = true;
+    tagLabel = backup.local.status === 'scanning' ? '检查中' : '备份中'; tagTone = 'info'; tagDot = true;
     const phase = backup.local.status === 'scanning' ? '正在检查相册' : backup.local.message || '正在备份';
     summary = total > 0 ? `${phase} · 已备份 ${totals.done}/${total}` : phase;
   } else if (backup.local.status === 'error') {
@@ -129,7 +121,7 @@ export default function Home({api, connectionId, hostName, online, backup, recon
   } else if (own.length === 0) {
     summary = '尚未设置相册备份，点击开始配置';
   } else if (own.some(item => item.config.enabled)) {
-    tagLabel = '已开启'; tagTone = 'default'; tagDot = true;
+    tagLabel = '已开启'; tagTone = 'success'; tagDot = true;
     summary = `已备份 ${totals.done} 项 · 待备份 ${totals.pending} 项${totals.failed ? ` · 待重试 ${totals.failed}` : ''}`;
   } else {
     tagLabel = '已暂停'; tagTone = 'neutral';
@@ -153,24 +145,28 @@ export default function Home({api, connectionId, hostName, online, backup, recon
   return <ScrollView contentContainerStyle={styles.screen} refreshControl={
     <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} colors={[colors.accent]} progressBackgroundColor={colors.cardStrong}/>
   }>
-    <Fade style={styles.head}>
-      <Text accessibilityRole="header" style={styles.title}>家庭云盘</Text>
-    </Fade>
-    <Fade delay={30}>
-      <View style={styles.hostCard}>
-        <Tag label={online ? '已连接' : '离线'} dot tone={online ? 'default' : 'warn'}/>
-        <Text style={styles.hostTitle}>{hostName}</Text>
+    <View style={styles.head}>
+      <Text accessibilityRole="header" style={styles.title}>首页</Text>
+      <Tag label={online ? '已连接' : '离线'} dot tone={online ? 'info' : 'neutral'}/>
+    </View>
+    <View style={styles.hostCard}>
+        <View style={styles.hostHeader}>
+          <Mark icon="monitor"/>
+          <View style={styles.hostCopy}>
+            <Text style={styles.hostTitle}>{hostName}</Text>
+            {hostAddress ? <Text style={styles.copy}>{hostAddress}</Text> : null}
+          </View>
+        </View>
         {!online && <View style={styles.offlineRow}>
           <View style={styles.offlineCopy}>
             <Text style={styles.cardTitle}>电脑暂时离线</Text>
             <Text style={styles.copy}>重新连接后即可查看最近记录和文件分类。</Text>
           </View>
-          <Pressable accessibilityRole="button" onPress={reconnect} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
-            <Text style={styles.smallButtonText}>重新连接</Text>
+          <Pressable accessibilityRole="button" accessibilityState={{disabled: reconnecting, busy: reconnecting}} disabled={reconnecting} onPress={reconnect} style={({pressed}) => [styles.smallButton, (pressed || reconnecting) && styles.pressed]}>
+            <Text style={styles.smallButtonText}>{reconnecting ? '正在连接…' : '重新连接'}</Text>
           </Pressable>
         </View>}
-      </View>
-    </Fade>
+    </View>
     {online && diskLow && <Fade delay={60}><View style={styles.diskWarnCard} accessibilityRole="alert">
       <View style={styles.offlineCopy}>
         <Text style={styles.cardTitle}>电脑存储空间不足</Text>
@@ -182,20 +178,20 @@ export default function Home({api, connectionId, hostName, online, backup, recon
     <Fade delay={60}>
       <View style={styles.section}>
         <View style={styles.sectionHead}>
-          <Text style={styles.sectionTitle}>文件分类</Text>
+          <Text style={styles.sectionTitle}>浏览文件</Text>
           <Pressable accessibilityRole="button" onPress={openFiles} style={styles.link}>
             <Text style={styles.linkText}>全部文件</Text><Chevron size={16}/>
           </Pressable>
         </View>
         <View style={styles.categoryCard}>
-          {categories.map((item, index) =>
-            <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={!online && item.kind !== 'image'}
-              onPress={() => openCategory(item.kind)} style={({pressed}) => [styles.category, (pressed || (!online && item.kind !== 'image')) && styles.dim]}>
-              <Fade delay={80 + index * 30} duration={200}>
-                <View style={styles.categoryIcon}><CategoryIcon kind={item.kind} size={22}/></View>
-              </Fade>
-              <Text style={styles.categoryLabel}>{item.label}</Text>
-            </Pressable>)}
+          {categories.map(item => {
+            const disabled = !online && item.kind !== 'image';
+            return <Pressable key={item.kind} accessibilityRole="button" accessibilityLabel={item.label} disabled={disabled}
+              onPress={() => openCategory(item.kind)} style={({pressed}) => [styles.category, pressed && styles.categoryPressed, disabled && styles.dim]}>
+              <CategoryIcon kind={item.kind} size={20}/>
+              <Text style={styles.categoryLabel}>{item.kind === 'image' ? '图片' : item.label}</Text>
+            </Pressable>;
+          })}
         </View>
       </View>
     </Fade>
@@ -203,26 +199,19 @@ export default function Home({api, connectionId, hostName, online, backup, recon
     <Fade delay={90}>
       <Pressable accessibilityRole="button" accessibilityLabel="相册备份" onPress={openBackup} style={({pressed}) => [styles.backupCard, pressed && styles.pressed]}>
         <View style={styles.backupTop}>
-          <View style={styles.backupIcon}><TabIcon name="backup" color={colors.accent} size={20}/></View>
-          <View style={styles.backupCopy}>
-            <View style={styles.backupTitleRow}>
-              <Text style={styles.cardTitle}>相册备份</Text>
-              <Tag label={tagLabel} dot={tagDot} tone={tagTone}/>
-            </View>
-            <Text numberOfLines={2} style={styles.copy}>{summary}</Text>
-          </View>
-          <Chevron/>
+          <View style={styles.backupIcon}><TabIcon name="backup" color={colors.accent} size={18}/></View>
+          <Text style={styles.backupTitle}>{'相册备份'}</Text>
+          {own.length > 0 && total > 0 ? <Text style={styles.percent}>{percent}%</Text> : <Tag label={tagLabel} dot={tagDot} tone={tagTone}/>}
         </View>
-        {own.length > 0 && total > 0 && <View style={styles.progressRow}>
-          <View style={styles.track} accessibilityRole="progressbar" accessibilityLabel="相册备份进度" accessibilityValue={{min: 0, max: 100, now: percent}}>
-            <Animated.View style={[styles.fill, progressFill]}/>
-          </View>
-          <Text style={styles.percent}>{percent}%</Text>
+        {own.length > 0 && total > 0 && <View style={styles.track} accessibilityRole="progressbar" accessibilityLabel="相册备份进度" accessibilityValue={{min: 0, max: 100, now: percent}}>
+          <Animated.View style={[styles.fill, progressFill]}/>
         </View>}
+        <Text style={styles.backupNote}>{summary}</Text>
       </Pressable>
     </Fade>
 
     <Fade delay={120}>
+      <Text accessibilityRole="header" style={[styles.sectionTitle, {marginBottom: 12}]}>最近文件</Text>
       <View style={styles.recentCard}>
         <View style={styles.recentHead}>
           <View style={styles.tabs} accessibilityRole="tablist">
@@ -240,7 +229,6 @@ export default function Home({api, connectionId, hostName, online, backup, recon
         </View>
 
         {!online ? <View style={styles.stateBox}>
-          <EmptyArt/>
           <Text style={styles.emptyTitle}>电脑离线</Text>
           <Text style={styles.emptyCopy}>重新连接后可查看{mode === 'viewed' ? '最近查看' : '最近保存'}。</Text>
         </View> : recentQuery.isPending ? <View style={styles.stateBox}>
@@ -252,7 +240,6 @@ export default function Home({api, connectionId, hostName, online, backup, recon
             <Text style={styles.smallButtonText}>重试</Text>
           </Pressable>
         </View> : current.length === 0 ? <View style={styles.stateBox}>
-          <EmptyArt/>
           <Text style={styles.emptyTitle}>{emptyTitle}</Text>
           <Text style={styles.emptyCopy}>{emptyCopy}</Text>
           <Pressable accessibilityRole="button" onPress={emptyPress} style={({pressed}) => [styles.smallButton, pressed && styles.pressed]}>
@@ -282,11 +269,13 @@ export default function Home({api, connectionId, hostName, online, backup, recon
 }
 
 const styles = StyleSheet.create({
-  screen: {width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 18, paddingBottom: 28, gap: 14},
-  head: {paddingTop: 4, paddingHorizontal: 2},
-  title: {fontSize: 28, fontWeight: '600', color: colors.ink, letterSpacing: -0.6},
-  hostCard: {gap: 8, padding: 16, borderRadius: 22, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
-  hostTitle: {fontSize: 22, fontWeight: '600', color: colors.ink, letterSpacing: -0.4},
+  screen: {width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 16, paddingBottom: 28, gap: 20},
+  head: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8},
+  title: {...typeScale.title, flexShrink: 1, fontSize: 22, lineHeight: 30, fontWeight: '700', letterSpacing: -0.33},
+  hostCard: {gap: 14, padding: 14, borderRadius: radii.panel, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
+  hostHeader: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10},
+  hostCopy: {flex: 1, minWidth: 110, gap: 2},
+  hostTitle: {fontSize: 17, fontWeight: '600', color: colors.ink, letterSpacing: -0.25},
   offlineRow: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10},
   copy: {color: colors.ink2, fontSize: 13.5, lineHeight: 20},
   cardTitle: {fontSize: 15.5, fontWeight: '600', color: colors.ink},
@@ -296,24 +285,23 @@ const styles = StyleSheet.create({
   offlineCopy: {flex: 1, minWidth: 140, gap: 3},
   smallButton: {minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.glassStrong},
   smallButtonText: {color: colors.accent, fontSize: 13.5, fontWeight: '600'},
-  section: {gap: 8},
+  section: {gap: 10},
   sectionHead: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 2},
-  sectionTitle: {color: colors.ink, fontSize: 16, fontWeight: '600', letterSpacing: -0.2},
-  link: {flexDirection: 'row', alignItems: 'center', gap: 1, minHeight: 32, paddingLeft: 8},
+  sectionTitle: {color: colors.ink3, fontSize: 13, fontWeight: '700', marginHorizontal: 2},
+  link: {flexDirection: 'row', alignItems: 'center', gap: 1, minHeight: 44, paddingLeft: 8},
   linkText: {color: colors.ink3, fontSize: 12.5, fontWeight: '500'},
-  categoryCard: {flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 12, paddingHorizontal: 8, paddingVertical: 14, borderRadius: 20, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
-  category: {flexBasis: '16%', flexGrow: 1, alignItems: 'center', gap: 7, paddingVertical: 2},
-  categoryIcon: {width: 46, height: 46, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentSoft},
-  categoryLabel: {color: colors.ink, fontSize: 12.5, fontWeight: '500'},
-  backupCard: {gap: 12, padding: 16, borderRadius: 20, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
-  backupTop: {flexDirection: 'row', alignItems: 'center', gap: 12},
-  backupIcon: {width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(255,255,255,0.72)'},
-  backupCopy: {flex: 1, minWidth: 0, gap: 4},
-  backupTitleRow: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8},
-  progressRow: {flexDirection: 'row', alignItems: 'center', gap: 10},
-  track: {flex: 1, height: 5, borderRadius: 99, backgroundColor: '#DFE0E4', overflow: 'hidden'},
-  fill: {height: 5, borderRadius: 99, backgroundColor: '#8D9CB0'},
-  percent: {minWidth: 36, textAlign: 'right', fontSize: 12, color: colors.ink3, fontVariant: ['tabular-nums']},
+  categoryCard: {flexDirection: 'row', flexWrap: 'wrap', columnGap: '3%', rowGap: 10},
+  category: {width: '48.5%', minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 16, paddingVertical: 8, borderRadius: radii.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassBorder, backgroundColor: colors.glassStrong},
+  categoryPressed: {backgroundColor: colors.inset},
+  categoryLabel: {color: colors.ink, fontSize: 12, fontWeight: '500', textAlign: 'center'},
+  backupCard: {padding: 16, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
+  backupTop: {flexDirection: 'row', alignItems: 'center', gap: 10},
+  backupIcon: {width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.accentLine, backgroundColor: colors.accentSoft},
+  backupTitle: {flex: 1, color: colors.ink, fontSize: 14, fontWeight: '700'},
+  backupNote: {marginTop: 9, color: colors.ink3, fontSize: 12, lineHeight: 18},
+  track: {marginTop: 14, height: 8, borderRadius: 99, backgroundColor: colors.accentTrack, overflow: 'hidden'},
+  fill: {height: 8, borderRadius: 99, backgroundColor: colors.accent},
+  percent: {color: colors.accent, fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums']},
   recentCard: {paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, borderRadius: 20, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.card, ...cardShadow},
   recentHead: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8},
   tabs: {flexDirection: 'row', alignItems: 'center', gap: 18},
@@ -330,9 +318,4 @@ const styles = StyleSheet.create({
   stateBox: {alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 26, paddingHorizontal: 12},
   emptyTitle: {color: colors.ink, fontSize: 14.5, fontWeight: '600'},
   emptyCopy: {color: colors.ink3, fontSize: 12.5, lineHeight: 19, textAlign: 'center'},
-  emptyArt: {width: 68, height: 58, alignItems: 'center', justifyContent: 'center', marginBottom: 2},
-  emptyPage: {width: 38, height: 46, borderRadius: 10, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.cardStrong, alignItems: 'center', justifyContent: 'center', gap: 6, shadowColor: '#2D3748', shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: {width: 0, height: 3}, elevation: 1},
-  emptyPageBack: {position: 'absolute', left: 11, top: 6, opacity: 0.55, transform: [{rotate: '-8deg'}]},
-  emptyLine: {width: 20, height: 2.5, borderRadius: 2, backgroundColor: 'rgba(130,134,142,0.42)'},
-  emptyLineShort: {width: 13},
 });

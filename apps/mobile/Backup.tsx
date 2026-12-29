@@ -1,9 +1,10 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, BackHandler, FlatList, Image, NativeEventEmitter, NativeModules, PermissionsAndroid, Platform, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import Animated, {interpolateColor, useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 import {Pressable, Toggle} from './ui/Controls';
 import {useDialog} from './ui/Dialog';
+import {Entrance, easeOut, Fade, useDelayedUnmount, useReducedMotion} from './ui/Motion';
 import {Chevron, Notice, NoticeText, Tag, Tile, cardShadow, colors} from './Theme';
-import {AnimatedIcon} from './ui/animated-icon';
 import {reportLog} from './Telemetry';
 
 type Session = {computer: {id: string; name: string; host: string; port: number}; token: string; username: string};
@@ -179,6 +180,23 @@ function AlbumCover({uri}: {uri?: string}) {
   return image ? <Image source={{uri: image}} style={styles.albumCover}/> : <Tile icon={'image'}/>;
 }
 
+// 勾选框：背景与边框平滑过渡到选中色，对勾带轻微放大淡入，避免勾选状态生硬跳变。
+function CheckMark({checked}: {checked: boolean}) {
+  const reduce = useReducedMotion();
+  const progress = useSharedValue(checked ? 1 : 0);
+  useEffect(() => {
+    progress.set(reduce ? (checked ? 1 : 0) : withTiming(checked ? 1 : 0, {duration: 160, easing: easeOut}));
+  }, [checked, progress, reduce]);
+  const boxStyle = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(progress.get(), [0, 1], [colors.cardStrong, colors.accent]),
+    borderColor: interpolateColor(progress.get(), [0, 1], [colors.ink4, colors.accent]),
+  }));
+  const tickStyle = useAnimatedStyle(() => ({opacity: progress.get(), transform: [{scale: 0.6 + 0.4 * progress.get()}]}));
+  return <Animated.View style={[styles.check, boxStyle]}>
+    <Animated.Text style={[styles.tick, tickStyle]}>{'✓'}</Animated.Text>
+  </Animated.View>;
+}
+
 function AlbumPicker({videos, initial, save, back}: {videos: boolean; initial: string[] | null; save: (ids: string[] | null) => void; back: () => void}) {
   const [catalog, setCatalog] = useState<AlbumList>();
   const [selected, setSelected] = useState(initial ?? []);
@@ -215,9 +233,7 @@ function AlbumPicker({videos, initial, save, back}: {videos: boolean; initial: s
     if (all) { setAll(false); setSelected(items.filter(item => item.id !== id).map(item => item.id)); }
     else setSelected(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
   };
-  const mark = (checked: boolean) => <View style={[styles.check, checked && styles.checked]}>
-    {checked && <Text style={styles.tick}>✓</Text>}
-  </View>;
+  const mark = (checked: boolean) => <CheckMark checked={checked}/>;
   return <View style={styles.picker}>
     <View style={styles.cardHead}>
       <Button label="返回" run={back}/>
@@ -298,8 +314,17 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
   const status = !online ? '电脑离线' : model.local.status === 'scanning' ? scanLabel : model.local.status === 'running' ? '正在备份' : model.local.status === 'error' ? '备份中断' : model.local.status === 'done' ? '检查完成' : model.own.length ? model.local.message || '可开始备份' : '尚未设置备份';
   const warn = !online || model.local.status === 'error';
   const scope = draft ? scopeOf(draft.config) : null;
-  if (draft && picking) return <AlbumPicker videos={draft.config.includeVideos} initial={scope} save={setScope} back={closePicker}/>;
-  return <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+  // 相簿选择页：打开时从右滑入，关闭时向右滑出；主屏幕保持挂载在下层，不丢状态。
+  const pickerLayer = useDelayedUnmount(picking && draft !== null);
+  // 备份进度：从 0 平滑增长到当前百分比，与首页、传输中心的动效一致。
+  const progressValue = useSharedValue(0);
+  const reduce = useReducedMotion();
+  useEffect(() => {
+    progressValue.set(reduce ? percent : withTiming(percent, {duration: 400, easing: easeOut}));
+  }, [percent, progressValue, reduce]);
+  const progressFill = useAnimatedStyle(() => ({transformOrigin: 'left center', transform: [{scaleX: progressValue.get() / 100}]}));
+  return <>
+    <ScrollView style={styles.screenFill} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
     <View style={styles.phoneHead}>
       <View style={styles.headCopy}>
         <Pressable accessibilityRole="button" onPress={back} style={styles.backButton}>
@@ -310,19 +335,19 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
       </View>
     </View>
     <View style={styles.summaryCard}>
-      <View style={styles.cardHead}><Text style={styles.cardTitle}>备份进度</Text><Tag label={status} dot tone={warn ? 'warn' : 'default'}/></View>
+      <View style={styles.cardHead}><Text style={styles.cardTitle}>备份进度</Text><Tag label={status} dot tone={warn ? 'warn' : 'info'}/></View>
       <View style={styles.metrics}>
         <View style={styles.metricItem}><Text style={styles.metric}>{totals.done}</Text><Text style={styles.copy}>已备份</Text></View>
         <View style={styles.metricItem}><Text style={styles.metric}>{totals.pending}</Text><Text style={styles.copy}>待备份</Text></View>
         <View style={styles.metricItem}><Text style={styles.metric}>{totals.failed}</Text><Text style={styles.copy}>待重试</Text></View>
       </View>
       <View style={styles.track} accessibilityRole="progressbar" accessibilityLabel="相册备份进度" accessibilityValue={{min: 0, max: 100, now: percent}}>
-        <View style={[styles.fill, {width: `${percent}%`}]}/>
+        <Animated.View style={[styles.fill, progressFill]}/>
       </View>
       <Text style={styles.copy}>{online ? '照片原件存到电脑，手机里的照片会保留。' : '电脑离线。重新连接后可继续备份。'}</Text>
     </View>
     {(message || online && model.error) ? <Notice tone="warn"><NoticeText tone="warn">{message || model.error}</NoticeText></Notice> : null}
-    {draft ? <View style={styles.card}>
+    {draft ? <Fade duration={180}><View style={styles.card}>
       <Text accessibilityRole="header" style={styles.heading}>{draft.id === 'new' ? '开启相册备份' : '备份设置'}</Text>
       <Text style={styles.label}>存到我的空间</Text>
       <TextInput accessibilityLabel="备份目录" style={styles.input} value={draft.config.target} onChangeText={value => change('target', value)} autoCorrect={false}/>
@@ -366,7 +391,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
         {model.active && <Button label="暂停备份" disabled={busy} run={() => run(model.pause)}/>}
         <Button label="取消" disabled={busy} run={() => setDraft(null)}/>
       </View>
-    </View> : <>
+    </View></Fade> : <>
       {model.own.map(item => {
         const local = model.local.task === item.id ? model.local : {};
         const tally = counts(item);
@@ -375,7 +400,7 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
           <View style={styles.cardHead}>
             <Tile icon={'image'}/>
             <View style={styles.cardCopy}><Text accessibilityRole="header" style={styles.heading}>{item.config.target}</Text><Text style={styles.copy}>我的空间</Text></View>
-            <Tag label={item.config.enabled ? '已开启' : '已关闭'} dot tone={item.config.enabled ? 'default' : 'warn'}/>
+            <Tag label={item.config.enabled ? '已开启' : '已关闭'} dot tone={item.config.enabled ? 'success' : 'neutral'}/>
           </View>
           <Text style={styles.copy}>{tally.done} 已备份 · {tally.pending} 待备份 · {tally.failed} 待重试</Text>
           <Text style={styles.copy}>备份范围：{item.config.newOnly ? '仅任务创建后新增' : '全部时间'} · {scopeOf(item.config) ? `已选 ${scopeOf(item.config)!.length} 个相簿` : '全部相簿'}</Text>
@@ -395,7 +420,12 @@ export default function Backup({api, model, online, deviceName, back}: {api: API
         <Text style={styles.copy}>{item.done} 已备份 · {item.pending} 待备份 · {item.failed} 待重试</Text>
       </View>)}
     </>}
-  </ScrollView>;
+    </ScrollView>
+    {pickerLayer.mounted && draft && <Entrance variant="slide" visible={pickerLayer.visible} exit={!pickerLayer.visible}
+      slideFrom={44} pointerEvents={pickerLayer.visible ? 'auto' : 'none'} style={styles.pickerOverlay}>
+      <AlbumPicker videos={draft.config.includeVideos} initial={scope} save={setScope} back={closePicker}/>
+    </Entrance>}
+  </>;
 }
 
 const styles = StyleSheet.create({
@@ -407,10 +437,12 @@ const styles = StyleSheet.create({
   albumCover: {width: 44, height: 44, borderRadius: 10, backgroundColor: colors.inset},
   albumEmpty: {padding: 18, color: colors.ink2},
   check: {width: 23, height: 23, borderRadius: 12, borderWidth: 1.5, borderColor: colors.ink4, alignItems: 'center', justifyContent: 'center'},
-  checked: {backgroundColor: colors.accent, borderColor: colors.accent},
   tick: {color: colors.cardStrong, fontWeight: '700', fontSize: 14},
   scopeRow: {flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: 14, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: colors.cardStrong},
   screen: {paddingHorizontal: 16, paddingTop: 18, paddingBottom: 26, gap: 14},
+  screenFill: {flex: 1},
+  // 相簿选择页覆盖层：不透明铺满备份页，滑入时完全遮盖下层内容。
+  pickerOverlay: {...StyleSheet.absoluteFillObject, backgroundColor: colors.ambient},
   phoneHead: {flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, paddingTop: 4},
   headCopy: {flex: 1, minWidth: 0},
   backButton: {alignSelf: 'flex-start', minHeight: 32, justifyContent: 'center', paddingRight: 10, marginBottom: 2},
@@ -426,8 +458,8 @@ const styles = StyleSheet.create({
   metrics: {flexDirection: 'row', justifyContent: 'space-between', gap: 10},
   metricItem: {flex: 1, gap: 2},
   metric: {fontSize: 32, lineHeight: 36, fontWeight: '600', color: colors.ink, letterSpacing: -1, fontVariant: ['tabular-nums']},
-  track: {height: 5, borderRadius: 99, backgroundColor: '#DFE0E4', overflow: 'hidden'},
-  fill: {height: 5, borderRadius: 99, backgroundColor: '#8D9CB0'},
+  track: {height: 5, borderRadius: 99, backgroundColor: colors.accentTrack, overflow: 'hidden'},
+  fill: {width: '100%', height: 5, borderRadius: 99, backgroundColor: colors.accent},
   label: {color: colors.ink, fontSize: 14.5, fontWeight: '500'},
   input: {fontSize: 15.5, minHeight: 44, paddingHorizontal: 12, color: colors.ink, borderWidth: 1, borderRadius: 12, borderColor: colors.lineStrong, backgroundColor: 'rgba(255,255,255,0.78)'},
   toggleGroup: {paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(255,255,255,0.46)'},
@@ -435,7 +467,7 @@ const styles = StyleSheet.create({
   options: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   actions: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   button: {minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(255,255,255,0.56)', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14},
-  primary: {borderColor: colors.accent, backgroundColor: colors.accent, shadowColor: '#48586C', shadowOpacity: 0.16, shadowRadius: 10, shadowOffset: {width: 0, height: 3}, elevation: 2},
+  primary: {borderColor: colors.cta, backgroundColor: colors.cta, shadowColor: colors.ink, shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: {width: 0, height: 3}, elevation: 2},
   danger: {borderColor: 'rgba(164,95,89,0.26)', backgroundColor: 'rgba(245,233,231,0.68)'},
   buttonText: {fontWeight: '500', fontSize: 14.5, color: colors.accent},
   onPrimary: {color: '#FFFFFF', fontWeight: '600'},

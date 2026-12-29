@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {NativeModules, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {Pressable} from './ui/Controls';
 import {useDialog} from './ui/Dialog';
@@ -60,7 +60,16 @@ function TransferProgress({label, percent}: {label: string; percent?: number}) {
 export default function Transfers({session}: {session: TransferHost}) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [completed, setCompleted] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessageState] = useState('');
+  const messageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const setMessage = (text: string, transient = false) => {
+    if (messageTimer.current) { clearTimeout(messageTimer.current); messageTimer.current = null; }
+    setMessageState(text);
+    if (transient && text !== '') {
+      messageTimer.current = setTimeout(() => { setMessageState(''); messageTimer.current = null; }, 4000);
+    }
+  };
+  useEffect(() => () => { if (messageTimer.current) clearTimeout(messageTimer.current); }, []);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [readRevision, setReadRevision] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -88,6 +97,7 @@ export default function Transfers({session}: {session: TransferHost}) {
     setMessage('');
     try {
       for (const task of selection) await nativeTransfer.control(computer.id, username, computer.host, computer.port, token, task.id, action);
+      setMessage(action === 'cancel' ? '传输已取消。' : '传输状态已更新。', true);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '无法更改任务状态。');
     } finally {setBusy(false);}
@@ -141,7 +151,7 @@ export default function Transfers({session}: {session: TransferHost}) {
             </View>
             <Entrance variant="feedback" transition={task.status} style={styles.taskState}>
               {task.status === 'done' && <AnimatedIcon name="check" size={16} color={colors.success}/>}
-              <Tag label={states[task.status] ?? task.status} dot={task.status !== 'done'} tone={task.status === 'failed' ? 'warn' : task.status === 'done' ? 'default' : 'neutral'}/>
+              <Tag label={states[task.status] ?? task.status} dot={task.status !== 'done'} tone={task.status === 'failed' ? 'warn' : task.status === 'done' ? 'success' : task.status === 'paused' || task.status === 'cancelled' ? 'neutral' : 'info'}/>
             </Entrance>
           </View>
           {percent !== undefined && <View style={styles.progressRow}>
@@ -181,9 +191,9 @@ const styles = StyleSheet.create({
   cardCopy: {flex: 1, minWidth: 0, gap: 2},
   name: {fontSize: 15, fontWeight: '500', color: colors.ink},
   progressRow: {flexDirection: 'row', alignItems: 'center', gap: 10},
-  track: {flex: 1, height: 5, borderRadius: 99, backgroundColor: '#DFE0E4', overflow: 'hidden'},
+  track: {flex: 1, height: 5, borderRadius: 99, backgroundColor: colors.accentTrack, overflow: 'hidden'},
   taskState: {flexDirection: 'row', alignItems: 'center', gap: 4},
-  fill: {width: '100%', height: 5, borderRadius: 99, backgroundColor: '#8D9CB0'},
+  fill: {width: '100%', height: 5, borderRadius: 99, backgroundColor: colors.accent},
   percent: {minWidth: 38, textAlign: 'right', fontSize: 12, color: colors.ink3, fontVariant: ['tabular-nums']},
   error: {fontSize: 12.5, color: colors.danger, lineHeight: 18},
   empty: {alignItems: 'center', paddingVertical: 28, paddingHorizontal: 16, borderRadius: 20, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(248,248,250,0.72)'},

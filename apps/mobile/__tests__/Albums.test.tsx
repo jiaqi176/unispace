@@ -32,7 +32,7 @@ function press(app: ReactTestRenderer, label: string) {
   node.props.onPress();
 }
 
-const props = {online: true, openBackup: jest.fn(), back: jest.fn()};
+const props = {online: true, openBackup: jest.fn(), back: jest.fn(), mediaSource: jest.fn((_mount: string, path: string) => ({uri:'http://192.168.1.2/' + encodeURIComponent(path), headers:{}})), download: jest.fn(), onDownloaded: jest.fn()};
 const model = {local: {}, own: [] as Array<{config: {enabled: boolean}}>};
 
 afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });

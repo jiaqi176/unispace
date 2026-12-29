@@ -514,7 +514,7 @@ pub(crate) fn host_control(
     Ok(())
 }
 
-fn range(value: Option<&str>, size: u64) -> Option<(u64, u64, bool)> {
+pub(crate) fn byte_range(value: Option<&str>, size: u64) -> Option<(u64, u64, bool)> {
     let Some(value) = value else {
         return Some((0, size, false));
     };
@@ -534,50 +534,44 @@ fn range(value: Option<&str>, size: u64) -> Option<(u64, u64, bool)> {
     };
     (start < end).then_some((start, end, true))
 }
-async fn download(
-    State(p): State<Pairing>,
-    headers: HeaderMap,
-    Query(q): Query<Download>,
-) -> Result<Response<Body>, ApiError> {
-    let range_header = headers
-        .get(header::RANGE)
-        .map(|h| h.to_str().unwrap_or("invalid").to_owned());
-    let if_range = headers
-        .get(header::IF_RANGE)
-        .and_then(|h| h.to_str().ok())
-        .map(str::to_owned);
-    let (file, size, name, etag) = tokio::task::spawn_blocking(move || {
+async fn download(State(p): State<Pairing>, headers: HeaderMap, Query(q): Query<Download>) -> Result<Response<Body>, ApiError> {
+    serve_download(p, headers, q, false).await
+}
+
+async fn media(State(p): State<Pairing>, headers: HeaderMap, Query(q): Query<Download>) -> Result<Response<Body>, ApiError> {
+    serve_download(p, headers, q, true).await
+}
+
+async fn serve_download(p: Pairing, headers: HeaderMap, q: Download, media: bool) -> Result<Response<Body>, ApiError> {
+    let (file, name, mime, headers) = tokio::task::spawn_blocking(move || {
         let (user, admin) = p.file_access(&headers)?;
         let spaces = Spaces::open(&p.settings, user, admin)?;
-        let root = spaces.mount(&q.mount_id, false)?.root;
-        let path = existing(&root, &q.path)?;
+        let mount = spaces.mount(&q.mount_id, false)?;
+        let path = existing(&mount.root, &q.path)?;
+        let mime = if media { crate::media::inline_mime(&path).ok_or_else(invalid)? } else { "application/octet-stream" };
         let file = File::open(&path).map_err(|e| ApiError::from(FileError::from(e)))?;
-        let meta = file.metadata().map_err(storage)?;
-        if !meta.is_file() {
+        if !file.metadata().map_err(storage)?.is_file() {
             return Err(invalid());
         }
-        let name = path
-            .file_name()
-            .ok_or_else(invalid)?
-            .to_string_lossy()
-            .into_owned();
-        use std::os::windows::fs::MetadataExt;
-        let etag = format!(
-            "\"{:x}-{:x}-{:x}\"",
-            meta.creation_time(),
-            meta.last_write_time(),
-            meta.len()
-        );
-        Ok((file, meta.len(), name, etag))
+        if media && headers.get(header::RANGE).and_then(|value| value.to_str().ok()).is_none_or(|value| value.starts_with("bytes=0-")) {
+            let _ = spaces.record_view(&mount.id, &q.path);
+        }
+        let name = path.file_name().ok_or_else(invalid)?.to_string_lossy().into_owned();
+        Ok((file, name, mime, headers))
     })
     .await
     .map_err(storage)??;
-    let Some((start, end, partial)) = range(
-        range_header
-            .as_deref()
-            .filter(|_| if_range.as_deref().is_none_or(|tag| tag == etag)),
-        size,
-    ) else {
+    file_response(file, name, mime, !media, &headers).await
+}
+
+pub(crate) async fn file_response(file: File, name: String, mime: &'static str, attachment: bool, headers: &HeaderMap) -> Result<Response<Body>, ApiError> {
+    use std::os::windows::fs::MetadataExt;
+    let meta = file.metadata().map_err(storage)?;
+    let size = meta.len();
+    let etag = format!("\"{:x}-{:x}-{:x}\"", meta.creation_time(), meta.last_write_time(), size);
+    let range_header = headers.get(header::RANGE).map(|h| h.to_str().unwrap_or("invalid"));
+    let if_range = headers.get(header::IF_RANGE).and_then(|h| h.to_str().ok());
+    let Some((start, end, partial)) = byte_range(range_header.filter(|_| if_range.is_none_or(|tag| tag == etag)), size) else {
         return Response::builder()
             .status(416)
             .header(header::CONTENT_RANGE, format!("bytes */{size}"))
@@ -588,37 +582,26 @@ async fn download(
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let mut file = tokio::fs::File::from_std(file);
     file.seek(SeekFrom::Start(start)).await.map_err(storage)?;
-    let encoded = name
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect::<String>();
+    let disposition = if attachment {
+        let name = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+        format!("attachment; filename*=UTF-8''{name}")
+    } else {
+        "inline".into()
+    };
     let mut response = Response::builder()
         .status(if partial { 206 } else { 200 })
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ETAG, etag)
         .header(header::CONTENT_LENGTH, end - start)
-        .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename*=UTF-8''{encoded}"),
-        );
-    if partial {
-        response = response.header(
-            header::CONTENT_RANGE,
-            format!("bytes {start}-{}/{size}", end - 1),
-        );
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_DISPOSITION, disposition);
+    if !attachment {
+        response = response.header(header::CACHE_CONTROL, "private, no-store").header("X-Content-Type-Options", "nosniff");
     }
-    response
-        .body(Body::from_stream(tokio_util::io::ReaderStream::new(
-            file.take(end - start),
-        )))
-        .map_err(storage)
+    if partial {
+        response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{}/{size}", end - 1));
+    }
+    response.body(Body::from_stream(tokio_util::io::ReaderStream::new(file.take(end - start)))).map_err(storage)
 }
 
 async fn run(p: Pairing, h: HeaderMap, op: impl FnOnce(Store) -> Reply + Send + 'static) -> Reply {
@@ -684,11 +667,12 @@ pub fn routes() -> Router<Pairing> {
             ),
         )
         .route("/fs/download", get(download))
+        .route("/fs/media", get(media))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::range;
+    use super::byte_range;
     #[test]
     fn host_pause_preserves_offsets_until_host_releases_it() {
         use super::*;
@@ -699,6 +683,7 @@ mod tests {
         Connection::open(root.join(".unispace/db.sqlite")).unwrap();
         let settings = crate::store::Settings {
             root: root.clone(),
+            name: "Test PC".into(),
             username: "owner".into(),
             shared: None,
             autostart: false,
@@ -746,12 +731,32 @@ mod tests {
         assert!(base.starts_with(std::env::temp_dir()));
         fs::remove_dir_all(base).unwrap();
     }
+    #[tokio::test]
+    async fn media_responses_stream_the_requested_bytes() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("unispace-media-{}.mp4", Uuid::new_v4()));
+        fs::write(&path, b"0123456789").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, "bytes=4-6".parse().unwrap());
+        let response = file_response(File::open(&path).unwrap(), String::new(), "video/mp4", false, &headers).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 4-6/10");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], "inline");
+        assert_eq!(axum::body::to_bytes(response.into_body(), 10).await.unwrap(), "456");
+        headers.insert(header::RANGE, "bytes=20-".parse().unwrap());
+        let response = file_response(File::open(&path).unwrap(), String::new(), "video/mp4", false, &headers).await.unwrap();
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */10");
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn single_range_including_suffix_bounds() {
-        assert_eq!(range(None, 0), Some((0, 0, false)));
-        assert_eq!(range(Some("bytes=-3"), 10), Some((7, 10, true)));
-        assert_eq!(range(Some("bytes=4-42"), 10), Some((4, 10, true)));
-        assert_eq!(range(Some("bytes=10-"), 10), None);
-        assert_eq!(range(Some("bytes=1-2,4-8"), 10), None);
+        assert_eq!(byte_range(None, 0), Some((0, 0, false)));
+        assert_eq!(byte_range(Some("bytes=-3"), 10), Some((7, 10, true)));
+        assert_eq!(byte_range(Some("bytes=4-42"), 10), Some((4, 10, true)));
+        assert_eq!(byte_range(Some("bytes=10-"), 10), None);
+        assert_eq!(byte_range(Some("bytes=1-2,4-8"), 10), None);
     }
 }

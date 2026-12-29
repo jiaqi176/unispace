@@ -1,60 +1,66 @@
 import React from 'react';
 import {Entrance} from './ui/Motion';
-import {Image, StyleSheet, Text, View} from 'react-native';
+import {StyleSheet, Text, View} from 'react-native';
 import {AnimatedIcon, type AnimatedIconName} from './ui/animated-icon';
 
+// 设计令牌 · 柔和亲和（玻璃 v3）
+// 蓝色 #3B72E6 为唯一强调锚点（CTA + 状态 + 图标），石板灰只做结构。
 export const colors = {
-  ambient: '#EDF0F3',
-  window: '#F4F5F7',
-  content: '#F2F4F6',
-  card: '#F8F9FB',
+  ambient: '#F5F7FA',
+  window: '#EEF2F7',
+  content: '#F5F7FA',
+  card: '#FFFFFF',
   cardStrong: '#FFFFFF',
-  inset: '#E8EBEF',
-  ink: '#25282D',
-  ink2: '#5B626C',
-  ink3: '#656D77',
-  ink4: '#6B737E',
-  line: 'rgba(40, 50, 65, 0.10)',
-  lineStrong: 'rgba(40, 50, 65, 0.16)',
-  glassBorder: 'rgba(255, 255, 255, 0.78)',
-  glass: 'rgba(251, 252, 253, 0.71)',
-  glassStrong: 'rgba(249, 250, 252, 0.93)',
-  accent: '#596B80',
-  accentStrong: '#4C5A6B',
-  accentSoft: '#E0E5EC',
-  focus: '#596E87',
-  success: '#618274',
+  inset: '#EEF2F7',
+  ink: '#1F2937',
+  ink2: '#334155',
+  ink3: '#64748B',
+  ink4: '#64748B',
+  decoration: '#94A3B8',
+  line: '#E5E7EB',
+  lineStrong: '#CBD5E1',
+  glassBorder: '#E5E7EB',
+  glass: 'rgba(255, 255, 255, 0.60)',
+  glassStrong: 'rgba(255, 255, 255, 0.82)',
+  accent: '#3B72E6',
+  accentStrong: '#2F65D6',
+  accentSoft: 'rgba(59, 114, 230, 0.12)',
+  accentLine: 'rgba(59, 114, 230, 0.30)',
+  accentTrack: '#DBEAFE',
+  cta: '#3B72E6',
+  data: '#3B72E6',
+  focus: '#3B72E6',
+  success: '#22A06B',
+  successDeep: '#1F7A5C',
+  successSoft: '#E7F6EF',
   warning: '#987A52',
   warningBg: '#F4EDE4',
   warningInk: '#805A35',
-  danger: '#8E423E',
-  dangerBg: '#F5E9E7',
+  danger: '#E05A4E',
+  dangerBg: '#FBEAE8',
 };
 
+export const radii = {control: 12, panel: 18, dialog: 20, pill: 9999};
+
+export const typeScale = StyleSheet.create({
+  title: {fontSize: 28, lineHeight: 32, fontWeight: '700', letterSpacing: -0.7, color: colors.ink},
+});
+
 export const cardShadow = {
-  shadowColor: '#2D3748',
-  shadowOffset: {width: 0, height: 8},
-  shadowOpacity: 0.07,
-  shadowRadius: 18,
-  elevation: 2,
+  shadowColor: '#7887A0',
+  shadowOffset: {width: 0, height: 10},
+  shadowOpacity: 0.09,
+  shadowRadius: 22,
+  elevation: 1,
 };
 
 export const glassShadow = {
-  shadowColor: '#2D3748',
+  shadowColor: '#6E7D9B',
   shadowOffset: {width: 0, height: 14},
-  shadowOpacity: 0.12,
-  shadowRadius: 26,
-  elevation: 5,
+  shadowOpacity: 0.11,
+  shadowRadius: 40,
+  elevation: 4,
 };
-
-// 冷雾环境：左上柔白、右下低饱和蓝灰，使用平滑渐变背景替代旧版壁纸。
-export function Ambient() {
-  return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <Image source={require('./assets/fog.png')} resizeMode="cover" style={styles.ambientImage}/>
-    </View>
-  );
-}
 
 export function Notice({children, tone = 'info'}: {children: React.ReactNode; tone?: 'info' | 'warn'}) {
   return <Entrance variant="feedback" accessibilityLiveRegion="polite" style={[styles.notice, tone === 'warn' && styles.noticeWarn]}>{children}</Entrance>;
@@ -64,11 +70,14 @@ export function NoticeText({children, tone = 'info'}: {children: React.ReactNode
   return <Text style={[styles.noticeText, tone === 'warn' && styles.noticeTextWarn]}>{children}</Text>;
 }
 
-export function Tag({label, dot = false, tone = 'default'}: {label: string; dot?: boolean; tone?: 'default' | 'neutral' | 'warn'}) {
+export function Tag({label, dot = false, tone = 'neutral'}: {label: string; dot?: boolean; tone?: 'neutral' | 'info' | 'success' | 'warn'}) {
+  const toneStyles = tone === 'warn' ? styles.tagWarn : tone === 'info' ? styles.tagInfo : tone === 'success' ? styles.tagSuccess : styles.tagNeutral;
+  const dotStyle = tone === 'warn' ? styles.tagDotWarn : tone === 'info' ? styles.tagDotInfo : tone === 'success' ? styles.tagDotSuccess : styles.tagDotNeutral;
+  const textStyle = tone === 'warn' ? styles.tagTextWarn : tone === 'info' ? styles.tagTextInfo : tone === 'success' ? styles.tagTextSuccess : styles.tagTextNeutral;
   return (
-    <View style={[styles.tag, tone === 'neutral' && styles.tagNeutral, tone === 'warn' && styles.tagWarn]}>
-      {dot && <View style={[styles.tagDot, tone === 'warn' && styles.tagDotWarn]}/>}
-      <Text style={[styles.tagText, tone === 'warn' && styles.tagTextWarn]}>{label}</Text>
+    <View style={[styles.tag, toneStyles]}>
+      {dot && <View style={[styles.tagDot, dotStyle]}/>}
+      <Text style={[styles.tagText, textStyle]}>{label}</Text>
     </View>
   );
 }
@@ -112,21 +121,28 @@ export function Tile({icon}: {icon?: AnimatedIconName}) {
 }
 
 const styles = StyleSheet.create({
-  ambientImage: {width: '100%', height: '100%'},
-  notice: {padding: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(246,248,250,0.82)'},
+  notice: {padding: 14, borderRadius: radii.panel, backgroundColor: colors.inset},
   noticeWarn: {backgroundColor: colors.warningBg, borderColor: 'rgba(255,255,255,0.72)'},
   noticeText: {color: '#3C4148', fontSize: 13.5, lineHeight: 20},
   noticeTextWarn: {color: colors.warningInk},
-  tag: {flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(255,255,255,0.62)'},
-  tagNeutral: {backgroundColor: 'rgba(255,255,255,0.4)'},
-  tagWarn: {backgroundColor: 'rgba(246,237,225,0.82)', borderColor: 'rgba(255,255,255,0.72)'},
-  tagDot: {width: 6, height: 6, borderRadius: 3, backgroundColor: colors.success},
+  tag: {flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1},
+  tagNeutral: {backgroundColor: colors.glass, borderColor: colors.glassBorder},
+  tagInfo: {backgroundColor: colors.accentSoft, borderColor: colors.accentLine},
+  tagSuccess: {backgroundColor: colors.successSoft, borderColor: '#C9EBDC'},
+  tagWarn: {backgroundColor: colors.warningBg, borderColor: 'rgba(255,255,255,0.72)'},
+  tagDot: {width: 6, height: 6, borderRadius: 3},
+  tagDotNeutral: {backgroundColor: colors.ink3},
+  tagDotInfo: {backgroundColor: colors.accent},
+  tagDotSuccess: {backgroundColor: colors.success},
   tagDotWarn: {backgroundColor: colors.warning},
-  tagText: {color: colors.ink2, fontSize: 12, fontWeight: '500'},
+  tagText: {fontSize: 12, fontWeight: '600'},
+  tagTextNeutral: {color: colors.ink3},
+  tagTextInfo: {color: colors.accent},
+  tagTextSuccess: {color: colors.successDeep},
   tagTextWarn: {color: colors.warningInk},
   iconBox: {alignItems: 'center', justifyContent: 'center'},
-  mark: {width: 44, height: 44, borderRadius: 13, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(255,255,255,0.78)', alignItems: 'center', justifyContent: 'center'},
+  mark: {width: 44, height: 44, borderRadius: 14, borderWidth: 1, borderColor: colors.accentLine, backgroundColor: colors.accentSoft, alignItems: 'center', justifyContent: 'center'},
   markGlyph: {fontSize: 20, color: colors.accent, fontWeight: '500'},
-  tile: {width: 36, height: 36, borderRadius: 11, borderWidth: 1, borderColor: colors.glassBorder, backgroundColor: 'rgba(255,255,255,0.66)', alignItems: 'center', justifyContent: 'center'},
+  tile: {width: 36, height: 36, borderRadius: 11, borderWidth: 1, borderColor: colors.accentLine, backgroundColor: colors.accentSoft, alignItems: 'center', justifyContent: 'center'},
   tileGlyph: {fontSize: 16, color: colors.accent, fontWeight: '500'},
 });

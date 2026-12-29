@@ -426,6 +426,13 @@ pub(crate) fn host_tasks(settings: &Settings) -> Result<Value, String> {
     })
 }
 
+pub(crate) fn rename_device(settings: &Settings, device_id: &str, name: &str) -> Result<usize, String> {
+    let (db, _) = transfer::open_uploads(settings).map_err(|e| e.1 .0["error"]["message"].as_str().unwrap_or("无法读写备份记录。").to_owned())?;
+    db.execute_batch(SCHEMA).map_err(|e| format!("无法读写备份记录：{e}"))?;
+    db.execute("UPDATE backup_tasks SET device_name=?1 WHERE device=?2", params![name, device_id])
+        .map_err(|e| format!("无法更新备份设备名称：{e}"))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Check {
@@ -516,7 +523,7 @@ mod tests {
         std::fs::create_dir_all(base.join(".unispace")).unwrap();
         let root = base.canonicalize().unwrap();
         Connection::open(root.join(".unispace/db.sqlite")).unwrap();
-        let settings = Settings { root, username: "owner".into(), shared: None, autostart: false, server_id: Uuid::new_v4().to_string() };
+        let settings = Settings { root, name: "Test PC".into(), username: "owner".into(), shared: None, autostart: false, server_id: Uuid::new_v4().to_string() };
         let owner = Uuid::new_v4().to_string();
         let backup = Backup::for_device(settings.clone(), owner.clone(), false, "one".into(), "Phone".into()).unwrap();
         let other = Backup::for_device(settings.clone(), owner, false, "two".into(), "Other phone".into()).unwrap();

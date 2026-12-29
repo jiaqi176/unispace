@@ -1,5 +1,6 @@
 import React from 'react';
 import {BackHandler, Text} from 'react-native';
+import {VideoPreview} from '../ui/VideoPreview';
 import {act, create} from 'react-test-renderer';
 import type {ReactTestRenderer} from 'react-test-renderer';
 import FilesScreen from '../Files';
@@ -66,6 +67,24 @@ test('a category opened from home replaces the previous recycle bin view', async
     await act(async () => { jest.advanceTimersByTime(1); });
     expect(texts(app)).not.toContain('返回文件');
     expect(api.mock.calls.at(-1)?.[0]).toContain('kind=doc');
+  } finally { await act(async () => app?.unmount()); }
+});
+
+test('a video opens in the in-app player and closes back to the same folder', async () => {
+  jest.useFakeTimers();
+  const mediaSource = jest.fn(() => ({uri:'http://192.168.1.2/video.mp4', headers:{}}));
+  const api = jest.fn(async (path: string) => path === '/mounts' ? [{id:'personal', name:'我的空间', perm:'rw'}] : {items:[{id:'v', name:'video.mp4', kind:'video', size:1024, mtime:0}]});
+  let app!: ReactTestRenderer;
+  try {
+    await act(async () => { app = create(<Files {...props} mediaSource={mediaSource} api={api as React.ComponentProps<typeof Files>['api']}/>); });
+    await act(async () => { jest.advanceTimersByTime(1); });
+    await act(async () => press(app, 'video.mp4'));
+    expect(app.root.findAllByType(VideoPreview)).toHaveLength(1);
+    expect(mediaSource).toHaveBeenCalledWith('personal', 'video.mp4');
+    expect(api.mock.calls.every(([url]) => !url.startsWith('/fs/preview'))).toBe(true);
+    await act(async () => app.root.findByType(VideoPreview).props.onClose());
+    expect(app.root.findAllByType(VideoPreview)).toHaveLength(0);
+    expect(texts(app)).toContain('video.mp4');
   } finally { await act(async () => app?.unmount()); }
 });
 
